@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
   <!ENTITY name       "unbox">
   <!ENTITY author     "kaedinger">
-  <!ENTITY version   "2026.11.30.77609">
+  <!ENTITY version   "2026.11.30.81297-beta">
   <!ENTITY launch     "Utilities/Unbox">
   <!ENTITY releaseURL "https://github.com/kaedinger/unbox/releases/latest/download">
   <!ENTITY pluginURL  "&releaseURL;/unbox.plg">
@@ -20,6 +20,9 @@
 >
 
 <CHANGES>
+### 2026.11.30.81297-beta
+- doc: update
+
 ### 2026.11.30.77609
 - Public release
 
