@@ -12,7 +12,7 @@ Runs Claude Code in containers on the Unraid server, where it works unattended a
   <a href="https://github.com/kaedinger/unbox/releases"><img src="https://img.shields.io/github/v/release/kaedinger/unbox?include_prereleases&sort=date&label=beta&color=orange&style=flat-square" alt="Latest Beta"></a>
   <a href="https://github.com/kaedinger/unbox/releases"><img src="https://img.shields.io/github/release-date-pre/kaedinger/unbox?label=beta%20release%20date&style=flat-square" alt="Beta Release Date"></a>
   <br>
-  <a href="https://unraid.net/"><img src="https://img.shields.io/badge/Unraid-tested%20with%207.3.2-white?logo=unraid&logoColor=white&labelColor=orange" alt="Tested with Unraid 7.3.2"></a>
+  <a href="https://unraid.net/"><img src="https://img.shields.io/badge/Unraid-tested%20with%207.4.1-white?logo=unraid&logoColor=white&labelColor=orange" alt="Tested with Unraid 7.4.1"></a>
   <a href="https://github.com/kaedinger/unbox/issues"><img src="https://img.shields.io/github/issues/kaedinger/unbox?style=flat-square" alt="Open Issues"></a>
 </p>
 
@@ -44,9 +44,11 @@ For this, Unraid has to trust the sandbox's own SSH key once: Unbox creates it a
 
 - **Several sandboxes** - each with its own name (also its Remote Control name), memory and CPU limits, LAN exceptions and folders
 - **Firewalled against the LAN** - set before anything else runs, then locked; LAN exceptions as `IPv4:port` or `IPv4/prefix:port`
+- **Image download** - in Unraid's Docker dialog, with progress, when adding a sandbox or from Settings
 - **Install Claude** - a terminal window for the first start: install, log in, accept the bypass warning
 - **Open Remote Control** - straight to the sandbox's current session
 - **Open terminal** - Claude's own terminal in a window, e.g. for `/resume`
+- **Claude warnings** - when Claude waits for an answer in its terminal, or Remote Control isn't connected (with **Restart RC**)
 - **Host access per sandbox** - root SSH to the server only while switched on, with prompts
 - **Edit** - memory and CPUs change live; name, LAN exceptions and the conversation setting recreate the container with the same folders. A sandbox is renamed with its folder
 - **Continues after restarts** - optional: after Start/Stop, an image update or a reboot, Claude picks up the last conversation
@@ -63,9 +65,7 @@ For this, Unraid has to trust the sandbox's own SSH key once: Unbox creates it a
 
 ### Via Community Applications (coming soon)
 
-1. Install the **Community Applications** plugin
-2. Search for **Unbox**
-3. Click Install
+Search for **Unbox** and click Install.
 
 ### Manual
 
@@ -97,7 +97,7 @@ Per sandbox, the container's variables (set by Unbox, also editable on the Docke
 
 ## Requirements
 
-- Unraid 7.2.0 or newer (tested with 7.3.2), Docker enabled
+- Unraid 7.2.0 or newer (tested with 7.4.1), Docker enabled
 - x86_64
 - A Claude subscription: Remote Control needs a claude.ai login, an API key isn't enough
 

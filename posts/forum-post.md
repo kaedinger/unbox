@@ -29,20 +29,28 @@ Unraid has to trust the sandbox's SSH key once: Unbox creates it and shows the l
 ### Features
 
 - **Several sandboxes** - each with its own name (also its Remote Control name), memory and CPU limits, LAN exceptions and folders
+- **Image download** - in Unraid's Docker dialog, with progress, when adding a sandbox or from Settings
 - **Install Claude** - a terminal window for the first start: install, log in, accept the bypass warning
 - **Open Remote Control** - straight to the sandbox's current session
+- **Open terminal** - Claude's own terminal in a window, e.g. for `/resume`
+- **Claude warnings** - when Claude waits for an answer in its terminal, or Remote Control isn't connected (with **Restart RC**)
 - **Host access per sandbox** - root SSH only while switched on, with prompts
 - **Edit** - memory and CPUs change live; name, LAN exceptions and the conversation setting recreate the container with the same folders. Renaming moves the folder too
 - **Continues after restarts** - optional: after Start/Stop, an image update or a reboot, Claude picks up the last conversation
 - **Share setup** - create a share on a pool or the array, or use one that is empty or already holds sandboxes
 - **Safe removal** - data is only deleted on request, with a second confirmation
 - **Uninstalling Unbox** leaves every sandbox and its data in place
+- **Stable and beta channel** - switch between them on the page
 
 ### Screenshots
 
-*(to follow)*
+![Unbox](https://raw.githubusercontent.com/kaedinger/unbox/main/images/scr_main.png)
+
+![A sandbox's details](https://raw.githubusercontent.com/kaedinger/unbox/main/images/scr_details.png)
 
 ### Installation
+
+**Not out yet:** Unbox isn't in Community Applications yet. This post will be updated once it is.
 
 **Via Community Applications (recommended):** search for **Unbox** and click Install.
 
@@ -56,8 +64,8 @@ Then, under *Utilities → Unbox*: set up a share, add a sandbox, click **Instal
 
 ### Requirements
 
-- Unraid 7.2.0 or newer (tested with 7.3.2), Docker enabled
-- A Claude subscription or API account
+- Unraid 7.2.0 or newer (tested with 7.4.1), Docker enabled
+- A Claude subscription: Remote Control needs a claude.ai login, an API key isn't enough
 
 ### Links
 
@@ -70,4 +78,4 @@ Then, under *Utilities → Unbox*: set up a share, add a sandbox, click **Instal
 
 Unbox was built so Claude Code could develop my other plugins - [Unspin](https://github.com/kaedinger/unspin) and [Unwake](https://github.com/kaedinger/unwake) among them - unattended, on the server they're for, without being able to touch anything else on it. Unbox itself was designed and written with Claude Code, and tested on my own server.
 
-<sub>Current stable version when this post was written: VERSION</sub>
+<sub>Current stable version when this post was written: 2026.11.30.77609</sub>
