@@ -14,6 +14,7 @@ Runs Claude Code in containers on the Unraid server, where it works unattended a
   <br>
   <a href="https://unraid.net/"><img src="https://img.shields.io/badge/Unraid-tested%20with%207.4.1-white?logo=unraid&logoColor=white&labelColor=orange" alt="Tested with Unraid 7.4.1"></a>
   <a href="https://github.com/kaedinger/unbox/issues"><img src="https://img.shields.io/github/issues/kaedinger/unbox?style=flat-square" alt="Open Issues"></a>
+  <a href="https://forums.unraid.net/topic/201489-plugin-unbox-a-sandboxed-claude-code-for-unraid/"><img src="https://img.shields.io/badge/Support-Unraid%20Forum-F15A2C?style=flat-square&color=orange" alt="Support Thread"></a>
 </p>
 
 ---
