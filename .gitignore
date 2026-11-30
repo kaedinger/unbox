@@ -1,0 +1,8 @@
+build/
+pkg/
+
+# Local dev helpers (not distributed)
+/scripts/
+
+# Personal Claude Code settings
+.claude/settings.local.json

@@ -1,0 +1,855 @@
+<?php
+/* Unbox - shared helpers: config, sandbox discovery, create/remove, host access.
+ * Sandboxes are containers from the unbox-sandbox image, recognised by its label;
+ * everything about an existing sandbox is read from the container itself.
+ */
+
+const UNBOX_CFG       = '/boot/config/plugins/unbox/unbox.cfg';
+const UNBOX_DEFAULTS  = __DIR__ . '/../unbox.cfg.default';
+const UNBOX_LABEL     = 'net.unraid.unbox.sandbox';
+const UNBOX_TEMPLATES = '/boot/config/plugins/dockerMan/templates-user';
+const UNBOX_AUTOSTART = '/var/lib/docker/unraid-autostart';
+const UNBOX_ICON      = '/usr/local/emhttp/plugins/unbox/images/sandbox.png';
+const UNBOX_ICON_DIRS = ['/var/lib/docker/unraid/images',
+                         '/usr/local/emhttp/state/plugins/dynamix.docker.manager/images'];
+const UNBOX_HA        = '/usr/local/lib/claude-sandbox/host-access.sh';
+const UNBOX_REPO      = 'https://github.com/kaedinger/unbox';
+const UNBOX_PLG       = '/boot/config/plugins/unbox.plg';
+const CHANNEL_URLS    = [
+    'stable' => UNBOX_REPO . '/releases/latest/download/unbox.plg',
+    'beta'   => 'https://raw.githubusercontent.com/kaedinger/unbox/channel/unbox.plg',
+];
+
+// ---------- config ----------
+
+function unbox_ini($file) {
+    $v = @parse_ini_file($file, false, INI_SCANNER_RAW);
+    return is_array($v) ? $v : [];
+}
+
+function unbox_cfg() {
+    return array_merge(unbox_ini(UNBOX_DEFAULTS), unbox_ini(UNBOX_CFG));
+}
+
+function unbox_save_cfg($cfg) {
+    @mkdir(dirname(UNBOX_CFG), 0755, true);
+    $out = "# Unbox settings - managed by the settings page\n";
+    foreach ($cfg as $k => $v) $out .= $k . '="' . str_replace('"', '', $v) . "\"\n";
+    file_put_contents(UNBOX_CFG, $out);
+}
+
+// ---------- release channels ----------
+
+function plg_info($file) {
+    if (!is_file($file)) return null;
+    // internal entities (&version;, &pluginURL;) are expanded; external ones are never
+    // loaded: a downloaded .plg can't pull a local file or a URL into what is shown
+    $text = @file_get_contents($file);
+    if ($text === false) return null;
+    libxml_set_external_entity_loader(fn() => null);
+    $xml = @simplexml_load_string($text, 'SimpleXMLElement', LIBXML_NOENT | LIBXML_NONET);
+    libxml_set_external_entity_loader(null);
+    if (!$xml || !isset($xml['version'])) return null;
+    return [
+        'version' => (string)$xml['version'],
+        'url'     => (string)$xml['pluginURL'],
+        'changes' => trim((string)$xml->CHANGES),
+    ];
+}
+
+// the installed version and the channel it updates from (the .plg on the flash)
+function installed() {
+    $info = plg_info(UNBOX_PLG);
+    if (!$info) return ['version' => 'unknown', 'channel' => 'stable'];
+    return ['version' => $info['version'], 'channel' => $info['url'] === CHANNEL_URLS['beta'] ? 'beta' : 'stable'];
+}
+
+// ---------- small helpers ----------
+
+// Run a shell command; returns [exit code, combined output].
+function unbox_sh($cmd) {
+    $out = [];
+    exec($cmd . ' 2>&1', $out, $rc);
+    return [$rc, implode("\n", $out)];
+}
+
+function unbox_valid_name($n) {
+    return is_string($n) && preg_match('/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/', $n);
+}
+
+function unbox_valid_share($s) {
+    return is_string($s) && preg_match('/^[a-zA-Z0-9][a-zA-Z0-9_. -]{0,39}$/', $s);
+}
+
+function unbox_inspect($name) {
+    [$rc, $out] = unbox_sh('docker inspect ' . escapeshellarg($name));
+    if ($rc !== 0) return null;
+    $j = json_decode($out, true);
+    return $j[0] ?? null;
+}
+
+function unbox_is_sandbox($c) {
+    return ($c['Config']['Labels'][UNBOX_LABEL] ?? '') === '1';
+}
+
+function unbox_mount($c, $dest) {
+    foreach ($c['Mounts'] ?? [] as $m) if (($m['Destination'] ?? '') === $dest) return $m['Source'];
+    return '';
+}
+
+function unbox_env($c, $key) {
+    foreach ($c['Config']['Env'] ?? [] as $e)
+        if (strncmp($e, "$key=", strlen($key) + 1) === 0) return substr($e, strlen($key) + 1);
+    return '';
+}
+
+const UNBOX_CONT_DESC = 'yes: after a restart (container restart, image update, reboot) Claude continues the last conversation. no: it starts a new one each time. Switching host access always continues.';
+
+// SANDBOX_CONTINUE: Claude continues the last conversation after restarts. Unset (older
+// containers) means the image default, yes; the same values count as "no" as in start.sh.
+function unbox_continues($c) {
+    return !preg_match('/^([Nn]|0$|[Ff]alse$|[Oo]ff$)/', unbox_env($c, 'SANDBOX_CONTINUE'));
+}
+
+// ---------- discovery ----------
+
+// The Docker tab shows <name>-icon.png from its icon folders. Unraid makes it only for an
+// icon URL, not for Unbox's local icon, so a sandbox brought back on the Docker tab has none.
+function unbox_icon_restore($name) {
+    $missing = array_filter(UNBOX_ICON_DIRS, fn($d) => !is_file("$d/$name-icon.png"));
+    if (!$missing || unbox_template_icon(UNBOX_TEMPLATES . "/my-$name.xml") !== UNBOX_ICON) return;
+    foreach ($missing as $d) { @mkdir($d, 0755, true); @copy(UNBOX_ICON, "$d/$name-icon.png"); }
+}
+
+// The icon a template names (<Icon>), '' if unreadable.
+function unbox_template_icon($tmpl) {
+    $x = is_file($tmpl) ? @simplexml_load_file($tmpl) : false;
+    return $x ? trim((string)$x->Icon) : '';
+}
+
+function unbox_sandboxes() {
+    [$rc, $out] = unbox_sh('docker ps -a --filter ' . escapeshellarg('label=' . UNBOX_LABEL . '=1') . ' --format "{{.Names}}"');
+    if ($rc !== 0) return [];
+    $list = [];
+    foreach (array_filter(explode("\n", $out)) as $name) {
+        $c = unbox_inspect($name);
+        if (!$c || !unbox_is_sandbox($c)) continue;
+        unbox_icon_restore($name);
+        $backup = unbox_mount($c, '/backup');
+        $last = 0; $lastf = '';
+        if ($backup) foreach (glob("$backup/claude-home-*.tar.gz") ?: [] as $f)
+            if (($t = filemtime($f)) > $last) { $last = $t; $lastf = $f; }
+        $home = unbox_mount($c, '/home/claude');
+        $running = !empty($c['State']['Running']);
+        // Read from the host side of the home mount: nothing in the sandbox is run.
+        $auto = $home !== '' && is_file("$home/.autostart");
+        $started = strtotime($c['State']['StartedAt'] ?? '') ?: 0;
+        $list[] = [
+            'name'      => $name,
+            'running'   => $running,
+            'status'    => $c['State']['Status'] ?? '',
+            'hostname'  => $c['Config']['Hostname'] ?? '',
+            'image'     => $c['Config']['Image'] ?? '',
+            'home'      => $home,
+            'workspace' => unbox_mount($c, '/workspace'),
+            'backup'    => $backup,
+            'last_backup' => $last,
+            'last_file' => $lastf,
+            'allow'     => unbox_env($c, 'SANDBOX_ALLOW'),
+            'continue'  => unbox_continues($c),
+            'memory'    => (int)($c['HostConfig']['Memory'] ?? 0),
+            'cpus'      => ($c['HostConfig']['NanoCpus'] ?? 0) / 1e9,
+            'template'  => is_file(UNBOX_TEMPLATES . "/my-$name.xml"),
+            'autostart' => unbox_autostart_has($name),
+            // Claude set up = the first start finished (~/.autostart). Set up after
+            // the container started: the loop starts only with a restart.
+            'installed' => $auto,
+            'needs_restart' => $auto && $running && $started && filemtime("$home/.autostart") > $started,
+            'key'       => unbox_key_state($home),
+            'claude'    => $auto && $running ? unbox_claude_state($c) : '',
+        ];
+    }
+    usort($list, fn($a, $b) => strcasecmp($a['name'], $b['name']));
+    return $list;
+}
+
+// The sandbox's host-access key: created (~/.ssh/id_ed25519.pub) and added to root's
+// authorized keys (same key material, whatever the comment or options).
+function unbox_key_state($home) {
+    // The home is the sandbox's: only a plain small file is read (no FIFO, no link out).
+    $f = "$home/.ssh/id_ed25519.pub";
+    $pub = $home !== '' && is_file($f) && !is_link($f) && filesize($f) < 4096 ? @file_get_contents($f) : false;
+    $key = $pub ? (preg_split('/\s+/', trim($pub))[1] ?? '') : '';
+    $present = false; $label = '';
+    if ($key !== '')
+        foreach (@file('/root/.ssh/authorized_keys') ?: [] as $l) {
+            $f = preg_split('/\s+/', trim($l));
+            $i = array_search($key, $f, true);
+            // The comment after the key is how the line shows up in Users › root.
+            if ($i !== false) { $present = true; $label = implode(' ', array_slice($f, $i + 1)); break; }
+        }
+    return ['created' => $key !== '', 'present' => $present, 'label' => $label];
+}
+
+// ---------- host resources and input checks ----------
+
+function unbox_host_info() {
+    $mi = [];
+    foreach (@file('/proc/meminfo') ?: [] as $l)
+        if (preg_match('/^(\w+):\s+(\d+)/', $l, $m)) $mi[$m[1]] = $m[2] * 1024;
+    [, $n] = unbox_sh('nproc');
+    return ['mem_total' => $mi['MemTotal'] ?? 0, 'mem_avail' => $mi['MemAvailable'] ?? 0,
+            'cpus' => max(1, (int)$n)];
+}
+
+// "6g", "512m", "1.5g" -> bytes; 0 if invalid.
+function unbox_parse_mem($s) {
+    if (!preg_match('/^([0-9]+(?:\.[0-9]+)?)([kmg])$/i', trim($s), $m)) return 0;
+    return (int)($m[1] * [ 'k' => 1024, 'm' => 1048576, 'g' => 1073741824 ][strtolower($m[2])]);
+}
+
+// A plain number is GB, as on the page: "6" -> "6g".
+function unbox_mem_unit($s) {
+    $s = trim($s);
+    return preg_match('/^[0-9]+(\.[0-9]+)?$/', $s) ? "{$s}g" : $s;
+}
+
+// Errors only; the page also shows warnings (free RAM, total of all limits).
+function unbox_check_input($memory, $cpus, $allow) {
+    $hi = unbox_host_info();
+    $mem = unbox_parse_mem($memory);
+    if (!$mem) return 'Memory: a number with m or g, e.g. 6g.';
+    if ($mem < 512 * 1048576) return 'Memory: at least 512m.';
+    if ($hi['mem_total'] && $mem > $hi['mem_total']) return 'Memory: more than the server has.';
+    if (!preg_match('/^[0-9]+(\.[0-9]{1,2})?$/', $cpus) || $cpus < 0.01 || $cpus > $hi['cpus'])
+        return "CPUs: 0.01 to {$hi['cpus']}, at most two decimals.";
+    foreach (preg_split('/\s+/', trim($allow), -1, PREG_SPLIT_NO_EMPTY) as $e)
+        if (!unbox_valid_allow($e)) return "LAN exceptions: \"$e\" is not IPv4:port or IPv4/prefix:port.";
+    return '';
+}
+
+function unbox_valid_allow($e) {
+    if (!preg_match('#^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:/(\d{1,2}))?:(\d{1,5})$#', $e, $m)) return false;
+    foreach ([1, 2, 3, 4] as $i) if ($m[$i] > 255) return false;
+    if ($m[5] !== '' && $m[5] > 32) return false;
+    return $m[6] >= 1 && $m[6] <= 65535;
+}
+
+// Names taken by containers or templates (a new sandbox can't reuse them).
+function unbox_taken_names() {
+    [, $out] = unbox_sh('docker ps -a --format "{{.Names}}"');
+    $names = array_filter(explode("\n", $out));
+    foreach (glob(UNBOX_TEMPLATES . '/my-*.xml') ?: [] as $f) $names[] = substr(basename($f, '.xml'), 3);
+    return array_values(array_unique($names));
+}
+
+// ---------- shares and pools ----------
+
+function unbox_shares() {
+    $shares = [];
+    foreach (glob('/boot/config/shares/*.cfg') ?: [] as $f) {
+        $s = basename($f, '.cfg');
+        $dir = "/mnt/user/$s";
+        if (!is_dir($dir)) continue;
+        $entries = array_diff(scandir($dir) ?: [], ['.', '..']);
+        $shares[$s] = count($entries);
+    }
+    ksort($shares, SORT_NATURAL | SORT_FLAG_CASE);
+    return $shares;
+}
+
+// Shares new sandboxes may go to: empty, or already holding sandboxes (standard
+// layout; other files next to them are fine). share => number of sandboxes in it.
+function unbox_usable_shares() {
+    $count = [];
+    foreach (unbox_sandboxes() as $b)
+        if (($d = unbox_sandbox_dir($b['name'], $b['home'], $b['workspace'], $b['backup'])) !== '')
+            $count[basename(dirname($d))] = ($count[basename(dirname($d))] ?? 0) + 1;
+    $usable = [];
+    foreach (unbox_shares() as $s => $entries)
+        if ($entries === 0 || isset($count[$s])) $usable[$s] = $count[$s] ?? 0;
+    return $usable;
+}
+
+// Pools a share can live on (as in Unraid's share form: with devices, shares enabled).
+function unbox_pools() {
+    $disks = @parse_ini_file('/var/local/emhttp/disks.ini', true) ?: [];
+    return array_values(array_filter(array_map(fn($f) => basename($f, '.cfg'), glob('/boot/config/pools/*.cfg') ?: []),
+        fn($p) => !isset($disks[$p]) || (($disks[$p]['devices'] ?? 0) && ($disks[$p]['shareEnabled'] ?? 'yes') === 'yes')));
+}
+
+// New share, not exported over SMB/NFS. On a pool: prefer it, array as overflow.
+// $pool '' = on the array only.
+function unbox_create_share($share, $pool) {
+    // Unraid's rules for new share names (ShareEdit.page).
+    if (!preg_match('/^[A-Za-z][A-Za-z0-9._-]{0,39}$/', $share) || substr($share, -1) === '.')
+        return [false, 'Share name: up to 40 letters, digits, ".", "_" and "-", starting with a letter, not ending with ".".'];
+    $reserved = explode(',', unbox_ini('/var/local/emhttp/var.ini')['reservedNames'] ?? '');
+    if (in_array($share, $reserved, true) || in_array($share, unbox_pools(), true))
+        return [false, "$share is reserved by Unraid."];
+    if ($pool !== '' && !in_array($pool, unbox_pools(), true)) return [false, 'Unknown pool.'];
+    // Unraid compares share names case-insensitively.
+    foreach (array_keys(unbox_shares()) as $s)
+        if (strcasecmp($s, $share) === 0) return [false, "Share $s already exists."];
+    if (is_file("/boot/config/shares/$share.cfg") || file_exists("/mnt/user/$share"))
+        return [false, "Share $share already exists."];
+    $q = http_build_query([
+        'shareNameOrig' => '', 'shareName' => $share, 'shareComment' => 'Claude sandboxes (Unbox)',
+        'shareUseCache' => $pool === '' ? 'no' : 'prefer', 'shareCachePool' => $pool, 'shareCachePool2' => '',
+        'shareAllocator' => 'highwater', 'shareSplitLevel' => '', 'shareFloor' => '',
+        // "Add Share", as the Add Share button sends: "Apply" means rename/edit an existing share.
+        'shareInclude' => '', 'shareExclude' => '', 'shareCOW' => 'auto', 'cmdEditShare' => 'Add Share',
+    ]);
+    [$rc, $out] = unbox_sh('/usr/local/sbin/emcmd ' . escapeshellarg($q));
+    if ($rc !== 0) return [false, "Creating the share failed: $out"];
+    $q = http_build_query(['shareName' => $share, 'shareExport' => '-', 'shareSecurity' => 'public',
+                           'changeShareSecurity' => 'Apply']);
+    unbox_sh('/usr/local/sbin/emcmd ' . escapeshellarg($q));
+    $q = http_build_query(['shareName' => $share, 'shareExportNFS' => '-', 'shareSecurityNFS' => 'public',
+                           'changeShareSecurityNFS' => 'Apply']);
+    unbox_sh('/usr/local/sbin/emcmd ' . escapeshellarg($q));
+    for ($i = 0; $i < 10 && !is_dir("/mnt/user/$share"); $i++) sleep(1);
+    // Normally emhttpd makes the folder; if not, on the pool, or via shfs onto an array disk.
+    if (!is_dir("/mnt/user/$share")) @mkdir($pool !== '' ? "/mnt/$pool/$share" : "/mnt/user/$share", 0777);
+    clearstatcache();
+    if (!is_dir("/mnt/user/$share")) return [false, "Share $share was not created."];
+    return [true, "Share $share created " . ($pool === '' ? 'on the array.' : "on $pool.")];
+}
+
+// ---------- autostart ----------
+
+function unbox_autostart_lines() {
+    return array_values(array_filter(array_map('trim', @file(UNBOX_AUTOSTART) ?: [])));
+}
+
+function unbox_autostart_has($name) {
+    foreach (unbox_autostart_lines() as $l) if (explode(' ', $l)[0] === $name) return true;
+    return false;
+}
+
+// Display form of a host path: share/... instead of /mnt/user/share/...
+function unbox_rel($p) {
+    return preg_replace('#^/mnt/[^/]+/#', '', (string)$p);
+}
+
+function unbox_set_autostart($name, $on) {
+    $c = unbox_inspect($name);
+    if (!$c || !unbox_is_sandbox($c)) return [false, "$name is not a sandbox."];
+    unbox_autostart_set($name, $on);
+    return [true, "Autostart for $name " . ($on ? 'on.' : 'off.')];
+}
+
+function unbox_autostart_set($name, $on) {
+    $lines = array_filter(unbox_autostart_lines(), fn($l) => explode(' ', $l)[0] !== $name);
+    if ($on) $lines[] = $name;
+    file_put_contents(UNBOX_AUTOSTART, $lines ? implode("\n", $lines) . "\n" : '');
+}
+
+// Renamed sandbox: its autostart line keeps its place and its wait time.
+function unbox_autostart_rename($old, $new) {
+    $lines = array_map(function ($l) use ($old, $new) {
+        $p = explode(' ', $l, 2);
+        return $p[0] === $old ? $new . (isset($p[1]) ? " $p[1]" : '') : $l;
+    }, unbox_autostart_lines());
+    file_put_contents(UNBOX_AUTOSTART, $lines ? implode("\n", $lines) . "\n" : '');
+}
+
+// ---------- create / remove ----------
+
+function unbox_template_xml($name, $image, $dir, $allow, $memory, $cpus, $cont = true) {
+    $e = fn($s) => htmlspecialchars((string)$s, ENT_XML1 | ENT_QUOTES);
+    $path = fn($label, $target, $desc, $req) =>
+        "  <Config Name=\"$label\" Target=\"$target\" Default=\"{$e("$dir/" . strtolower($label))}\" Mode=\"rw\" Description=\"{$e($desc)}\" Type=\"Path\" Display=\"always\" Required=\"$req\" Mask=\"false\">{$e("$dir/" . strtolower($label))}</Config>\n";
+    $extra = "--cap-add=NET_ADMIN --hostname=$name --memory=$memory --cpus=$cpus --pids-limit 4096";
+    return "<?xml version=\"1.0\"?>\n<Container version=\"2\">\n"
+        . "  <Name>{$e($name)}</Name>\n"
+        . "  <Repository>{$e($image)}</Repository>\n"
+        . "  <Registry/>\n  <Network>bridge</Network>\n  <MyIP/>\n  <Shell>bash</Shell>\n  <Privileged>false</Privileged>\n"
+        . "  <Support/>\n  <Project/>\n"
+        . "  <Overview>Claude sandbox, managed by Unbox (Utilities &gt; Unbox). The hostname is also its Remote Control name.</Overview>\n"
+        . "  <Category>Tools:</Category>\n  <WebUI/>\n  <TemplateURL/>\n"
+        . "  <Icon>" . UNBOX_ICON . "</Icon>\n"
+        . "  <ExtraParams>{$e($extra)}</ExtraParams>\n  <PostArgs/>\n  <CPUset/>\n"
+        . "  <DateInstalled>" . time() . "</DateInstalled>\n  <DonateText/>\n  <DonateLink/>\n  <Requires/>\n"
+        . $path('Workspace', '/workspace', 'Projects Claude works on', 'true')
+        . $path('Home', '/home/claude', 'Claude Code install, login and settings', 'true')
+        . $path('Backup', '/backup', 'Daily archives of memory, transcripts and settings (no secrets)', 'false')
+        . "  <Config Name=\"LAN exceptions\" Target=\"SANDBOX_ALLOW\" Default=\"\" Mode=\"\" Description=\"Space-separated host:port (TCP) the sandbox may reach in your LAN\" Type=\"Variable\" Display=\"always\" Required=\"false\" Mask=\"false\">{$e($allow)}</Config>\n"
+        . "  <Config Name=\"Continue conversation\" Target=\"SANDBOX_CONTINUE\" Default=\"yes|no\" Mode=\"\" Description=\"{$e(UNBOX_CONT_DESC)}\" Type=\"Variable\" Display=\"always\" Required=\"false\" Mask=\"false\">" . ($cont ? 'yes' : 'no') . "</Config>\n"
+        . "  <Config Name=\"Extra blocked ranges\" Target=\"SANDBOX_BLOCK\" Default=\"\" Mode=\"\" Description=\"Additional IPv4 CIDRs to block\" Type=\"Variable\" Display=\"advanced\" Required=\"false\" Mask=\"false\"></Config>\n"
+        . "  <Config Name=\"PUID\" Target=\"PUID\" Default=\"99\" Mode=\"\" Description=\"\" Type=\"Variable\" Display=\"advanced\" Required=\"true\" Mask=\"false\">99</Config>\n"
+        . "  <Config Name=\"PGID\" Target=\"PGID\" Default=\"100\" Mode=\"\" Description=\"\" Type=\"Variable\" Display=\"advanced\" Required=\"true\" Mask=\"false\">100</Config>\n"
+        . "</Container>\n";
+}
+
+// The image new sandboxes come from: downloaded or not, and its version label.
+function unbox_image_info() {
+    $image = unbox_cfg()['IMAGE'] ?? '';
+    [$rc, $out] = unbox_sh('docker image inspect ' . escapeshellarg($image));
+    $j = $rc === 0 ? (json_decode($out, true)[0] ?? null) : null;
+    return [
+        'image'   => $image,
+        'present' => $j !== null,
+        'version' => $j['Config']['Labels']['org.opencontainers.image.version'] ?? '',
+        'size'    => $j['Size'] ?? 0,
+    ];
+}
+
+// Unraid's Docker dialog (StartCommand.php): one update_container or Unbox script at a time.
+function unbox_docker_busy() {
+    // [u]: the pattern doesn't match the shell that runs pgrep, whose command line holds it
+    return trim(shell_exec("pgrep -f 'dynamix.docker.manager/scripts/[u]pdate_container|plugins/unbox/scripts/[u]nbox_'") ?? '') !== '';
+}
+
+// A new sandbox is prepared here (folders, icon, template), then pulled, created and
+// started by scripts/unbox_add in the Docker dialog, like CA installs.
+// The marker in UNBOX_PENDING holds its folder until the outcome is settled.
+const UNBOX_PENDING = '/var/run/unbox/pending';
+
+function unbox_create($name, $allow, $memory, $cpus, $cont = true) {
+    unbox_settle_pending();
+    $cfg = unbox_cfg();
+    $share = $cfg['SHARE'] ?? '';
+    if ($share === '' || !is_dir("/mnt/user/$share")) return [false, 'Set up a share first.'];
+    if (!unbox_valid_name($name)) return [false, 'Name: letters, digits, "-", "_" and "." only, starting with a letter or digit.'];
+    if (($err = unbox_check_input($memory, $cpus, $allow)) !== '') return [false, $err];
+    $allow = implode(' ', preg_split('/\s+/', trim($allow), -1, PREG_SPLIT_NO_EMPTY));
+    $memory = strtolower($memory);
+    if (unbox_docker_busy()) return [false, 'The Docker dialog is busy (a container update is running). Try again when it is done.'];
+    if (unbox_inspect($name)) return [false, "A container named $name already exists."];
+    $tmpl = UNBOX_TEMPLATES . "/my-$name.xml";
+    if (is_file($tmpl)) return [false, "A Docker template my-$name.xml already exists."];
+    $dir = "/mnt/user/$share/$name";
+    if (file_exists($dir) && array_diff(scandir($dir) ?: [], ['.', '..']))
+        return [false, "Folder $dir already exists and isn't empty."];
+
+    foreach (['', '/home', '/workspace', '/backup'] as $sub) {
+        @mkdir("$dir$sub", 0755, true);
+        @chown("$dir$sub", 99); @chgrp("$dir$sub", 100); @chmod("$dir$sub", 0755);
+    }
+    foreach (UNBOX_ICON_DIRS as $d) { @mkdir($d, 0755, true); @copy(UNBOX_ICON, "$d/$name-icon.png"); }
+    @mkdir(UNBOX_TEMPLATES, 0755, true);
+    file_put_contents($tmpl, unbox_template_xml($name, $cfg['IMAGE'], $dir, trim($allow), $memory, $cpus, $cont));
+
+    // the template must make a valid command before the dialog runs it
+    [$cmd, $err] = unbox_docker_cmd($tmpl);
+    if ($cmd === '') { unbox_undo_create($name, $dir); return [false, $err]; }
+    @mkdir(UNBOX_PENDING, 0755, true);
+    file_put_contents(UNBOX_PENDING . "/$name", $dir);
+    return [true, $name];
+}
+
+// Removes what unbox_create prepared for a sandbox whose container never came.
+function unbox_undo_create($name, $dir) {
+    @unlink(UNBOX_TEMPLATES . "/my-$name.xml");
+    foreach (UNBOX_ICON_DIRS as $d) @unlink("$d/$name-icon.png");
+    foreach (['/home', '/workspace', '/backup', ''] as $sub) @rmdir("$dir$sub");  // only if empty
+}
+
+// Settles prepared sandboxes once the Docker dialog is done: the container exists →
+// autostart on; it doesn't (pull or run failed, dialog never started) → undone.
+// Returns name => [ok, message].
+function unbox_settle_pending() {
+    $res = [];
+    $files = glob(UNBOX_PENDING . '/*') ?: [];
+    if (!$files || unbox_docker_busy()) return $res;
+    foreach ($files as $f) {
+        $name = basename($f);
+        $dir = trim((string)@file_get_contents($f));
+        if (unbox_inspect($name)) {
+            unbox_autostart_set($name, true);
+            $res[$name] = [true, "Sandbox $name created in " . unbox_rel($dir) . "."];
+        } else {
+            unbox_undo_create($name, $dir);
+            $res[$name] = [false, "Sandbox $name was not created; see the Docker dialog's messages. Nothing of it is left."];
+        }
+        @unlink($f);
+    }
+    return $res;
+}
+
+// After the Docker dialog for $name: its outcome.
+function unbox_create_done($name) {
+    if (!unbox_valid_name($name)) return [false, 'Unknown sandbox.'];
+    if (unbox_docker_busy()) return [false, 'The Docker dialog is still running; reload the page when it is done.'];
+    $res = unbox_settle_pending();
+    if (isset($res[$name])) return $res[$name];
+    return unbox_inspect($name) ? [true, "Sandbox $name created."] : [false, "Sandbox $name was not created."];
+}
+
+// The image a template names (<Repository>), '' if unreadable.
+function unbox_template_image($tmpl) {
+    $x = @simplexml_load_file($tmpl);
+    return $x ? trim((string)$x->Repository) : '';
+}
+
+// The "docker create" command dockerMan builds for a template: [cmd, ''] or ['', error].
+function unbox_docker_cmd($tmpl) {
+    $docroot = '/usr/local/emhttp';
+    $GLOBALS['docroot'] = $docroot;
+    require_once "$docroot/plugins/dynamix.docker.manager/include/DockerClient.php";
+    $GLOBALS['var'] = unbox_ini('/var/local/emhttp/var.ini');
+    $GLOBALS['driver'] = DockerUtil::driver();
+    $GLOBALS['subnet'] = DockerUtil::network(DockerUtil::custom());
+    try {
+        [$cmd] = xmlToCommand($tmpl);
+    } catch (Throwable $t) {
+        return ['', 'Building the docker command failed: ' . $t->getMessage()];
+    }
+    return [$cmd, ''];
+}
+
+// ---------- edit ----------
+
+// The sandbox's template with new values, patched in place so that anything set on
+// the Docker tab stays. $dir: new folder (rename), or null to keep the paths.
+function unbox_patch_template($xml, $name, $dir, $allow, $memory, $cpus, $cont) {
+    $d = new DOMDocument();
+    if (!@$d->loadXML($xml)) return null;
+    $x = new DOMXPath($d);
+    $root = $d->documentElement;
+    $one = function ($q, $tag) use ($x, $d, $root) {
+        $n = $x->query($q)->item(0);
+        if (!$n) { $n = $d->createElement($tag); $root->appendChild($n); }
+        return $n;
+    };
+    $one('/Container/Name', 'Name')->textContent = $name;
+    $ep = $one('/Container/ExtraParams', 'ExtraParams');
+    $p = $ep->textContent;
+    foreach (['hostname' => $name, 'memory' => $memory, 'cpus' => $cpus] as $k => $v) {
+        $re = "/--$k(=|\s+)\S+/";
+        $p = preg_match($re, $p) ? preg_replace($re, "--$k=$v", $p) : trim("$p --$k=$v");
+    }
+    $ep->textContent = $p;
+    // A variable's Config, created if the template doesn't have it yet.
+    $var = function ($target, $label, $default, $desc, $value) use ($x, $d, $root) {
+        $n = $x->query("/Container/Config[@Target=\"$target\"]")->item(0);
+        if (!$n) {
+            $n = $d->createElement('Config');
+            foreach (['Name' => $label, 'Target' => $target, 'Default' => $default, 'Mode' => '', 'Description' => $desc,
+                      'Type' => 'Variable', 'Display' => 'always', 'Required' => 'false', 'Mask' => 'false'] as $k => $v)
+                $n->setAttribute($k, $v);
+            $root->appendChild($n);
+        }
+        $n->textContent = $value;
+    };
+    $var('SANDBOX_ALLOW', 'LAN exceptions', '', 'Space-separated host:port (TCP) the sandbox may reach in your LAN', $allow);
+    $var('SANDBOX_CONTINUE', 'Continue conversation', 'yes|no', UNBOX_CONT_DESC, $cont ? 'yes' : 'no');
+    if ($dir !== null)
+        foreach (['/home/claude' => 'home', '/workspace' => 'workspace', '/backup' => 'backup'] as $t => $sub)
+            foreach ($x->query("/Container/Config[@Type=\"Path\"][@Target=\"$t\"]") as $n) {
+                $n->textContent = "$dir/$sub";
+                $n->setAttribute('Default', "$dir/$sub");
+            }
+    return $d->saveXML();
+}
+
+// What an edit would do, for the page: 'none', 'live' (memory/CPUs via docker
+// update) or 'recreate' (name, LAN exceptions, conversation: the container is made anew).
+function unbox_edit_kind($c, $new, $allow, $memory, $cpus, $cont) {
+    $allow = implode(' ', preg_split('/\s+/', trim($allow), -1, PREG_SPLIT_NO_EMPTY));
+    if ($new !== ltrim($c['Name'] ?? '', '/') || $allow !== unbox_env($c, 'SANDBOX_ALLOW')
+        || $cont !== unbox_continues($c)) return 'recreate';
+    $mem = unbox_parse_mem($memory);
+    $nano = (int)round((float)$cpus * 1e9);
+    if ($mem !== (int)($c['HostConfig']['Memory'] ?? 0) || $nano !== (int)($c['HostConfig']['NanoCpus'] ?? 0)) return 'live';
+    return 'none';
+}
+
+function unbox_edit($old, $new, $allow, $memory, $cpus, $cont) {
+    $c = unbox_inspect($old);
+    if (!$c || !unbox_is_sandbox($c)) return [false, "$old is not a sandbox."];
+    if (!unbox_valid_name($new)) return [false, 'Name: letters, digits, "-", "_" and "." only, starting with a letter or digit.'];
+    if (($err = unbox_check_input($memory, $cpus, $allow)) !== '') return [false, $err];
+    $allow = implode(' ', preg_split('/\s+/', trim($allow), -1, PREG_SPLIT_NO_EMPTY));
+    $memory = strtolower($memory);
+    $kind = unbox_edit_kind($c, $new, $allow, $memory, $cpus, $cont);
+    if ($kind === 'none') return [true, 'Nothing changed.'];
+    $tmpl = UNBOX_TEMPLATES . "/my-$old.xml";
+    $oldxml = is_file($tmpl) ? file_get_contents($tmpl) : null;
+
+    // Memory and CPUs only: changed on the running container, nothing restarts.
+    if ($kind === 'live') {
+        [$rc, $out] = unbox_sh('docker update --memory ' . escapeshellarg($memory) . ' --cpus ' . escapeshellarg($cpus)
+                               . ' ' . escapeshellarg($old));
+        if ($rc !== 0) return [false, "Changing the limits failed:\n$out"];
+        if ($oldxml !== null && ($xml = unbox_patch_template($oldxml, $old, null, $allow, $memory, $cpus, $cont)) !== null)
+            file_put_contents($tmpl, $xml);
+        return [true, "$old's limits changed; nothing was restarted."];
+    }
+
+    // Name or LAN exceptions: a new container with the same folders.
+    $rename = $new !== $old;
+    $running = !empty($c['State']['Running']);
+    [$home, $ws, $bak] = [unbox_mount($c, '/home/claude'), unbox_mount($c, '/workspace'), unbox_mount($c, '/backup')];
+    $dir = unbox_sandbox_dir($old, $home, $ws, $bak);
+    $newdir = $dir;
+    if ($rename) {
+        if ($running) return [false, "Stop $old first: a sandbox is only renamed while it's stopped."];
+        if (in_array($new, unbox_taken_names(), true)) return [false, "A container or Docker template named $new already exists."];
+        if ($dir === '') return [false, "$old's folders aren't in one folder of its own (<share>/$old), so it can't be renamed."];
+        $newdir = dirname($dir) . "/$new";
+        if (file_exists($newdir)) return [false, unbox_rel($newdir) . ' already exists.'];
+    }
+    if ($oldxml !== null) {
+        $xml = unbox_patch_template($oldxml, $new, $rename ? $newdir : null, $allow, $memory, $cpus, $cont);
+        if ($xml === null) return [false, "Can't read the Docker template my-$old.xml."];
+    } else {
+        // Made without Unbox (e.g. by a script): from now on it gets a template.
+        if ($dir === '') return [false, "$old has no Docker template and its folders aren't in one folder of its own, so it can't be recreated."];
+        $xml = unbox_template_xml($new, $c['Config']['Image'] ?? '', $newdir, $allow, $memory, $cpus, $cont);
+    }
+    // A restart policy (scripted container) becomes Unraid's autostart.
+    $policy = $c['HostConfig']['RestartPolicy']['Name'] ?? '';
+    $auto = unbox_autostart_has($old) || in_array($policy, ['always', 'unless-stopped'], true);
+
+    $newtmpl = UNBOX_TEMPLATES . "/my-$new.xml";
+    @mkdir(UNBOX_TEMPLATES, 0755, true);
+    file_put_contents($newtmpl, $xml);
+    [$cmd, $err] = unbox_docker_cmd($newtmpl);
+    $restore = function () use ($oldxml, $tmpl, $newtmpl, $rename) {
+        if ($oldxml !== null) file_put_contents($tmpl, $oldxml);
+        elseif (!$rename) @unlink($tmpl);
+        if ($rename) @unlink($newtmpl);
+    };
+    if ($cmd === '') { $restore(); return [false, $err]; }
+
+    // The old container is kept aside until the new one exists, so a failure can be undone.
+    $aside = "$old-unbox-old";
+    unbox_sh('docker rm -f ' . escapeshellarg($aside));
+    if ($running) unbox_sh('docker stop ' . escapeshellarg($old));
+    [$rc, $out] = unbox_sh('docker rename ' . escapeshellarg($old) . ' ' . escapeshellarg($aside));
+    if ($rc !== 0) {
+        $restore();
+        if ($running) unbox_sh('docker start ' . escapeshellarg($old));
+        return [false, "Renaming the old container failed:\n$out"];
+    }
+    $back = function ($why) use ($old, $aside, $running, $restore, $rename, $dir, $newdir, $new) {
+        unbox_sh('docker rm -f ' . escapeshellarg($new));
+        if ($rename && is_dir($newdir) && !file_exists($dir)) @rename($newdir, $dir);
+        unbox_sh('docker rename ' . escapeshellarg($aside) . ' ' . escapeshellarg($old));
+        $restore();
+        if ($running) unbox_sh('docker start ' . escapeshellarg($old));
+        return [false, "$why\n$old is unchanged."];
+    };
+    if ($rename && !@rename($dir, $newdir)) return $back('Renaming the folder ' . unbox_rel($dir) . ' failed.');
+    [$rc, $out] = unbox_sh($cmd);
+    if ($rc !== 0) return $back("Creating the new container failed:\n$out");
+    if ($running || $rename) {
+        // Renamed while stopped: started, like after Add. Otherwise as it was.
+        [$rc, $out] = unbox_sh('docker start ' . escapeshellarg($new));
+        if ($rc !== 0) return $back("Starting the new container failed:\n$out");
+    }
+    unbox_sh('docker rm -f ' . escapeshellarg($aside));
+
+    if ($rename) {
+        if ($oldxml !== null) @unlink($tmpl);
+        foreach (UNBOX_ICON_DIRS as $d) {
+            if (is_file("$d/$old-icon.png")) @rename("$d/$old-icon.png", "$d/$new-icon.png");
+            elseif (!is_file("$d/$new-icon.png")) { @mkdir($d, 0755, true); @copy(UNBOX_ICON, "$d/$new-icon.png"); }
+        }
+        unbox_autostart_has($old) ? unbox_autostart_rename($old, $new) : unbox_autostart_set($new, $auto);
+        return [true, "$old is now $new, in " . unbox_rel($newdir) . '.'];
+    }
+    if ($auto && !unbox_autostart_has($new)) unbox_autostart_set($new, true);
+    return [true, "$new was recreated with the new settings" . ($running ? ' and started; Claude ' . ($cont ? 'continues the conversation.' : 'starts a new conversation.') : '.')];
+}
+
+// The sandbox's own folder, if it has the standard layout: /mnt/user/<share>/<name>
+// holding exactly its home, workspace and backup mounts. Taken from the container's
+// mounts, so it also works for sandboxes in a share other than the current one.
+// '' if not standard: then nothing is ever deleted.
+function unbox_sandbox_dir($name, $home, $workspace, $backup) {
+    $dir = dirname($home);
+    if ($home === '' || $home !== "$dir/home" || $workspace !== "$dir/workspace" || $backup !== "$dir/backup") return '';
+    if (basename($dir) !== $name || !preg_match('#^/mnt/user/[^/]+$#', dirname($dir))) return '';
+    if (!unbox_valid_share(basename(dirname($dir))) || !is_dir($dir) || is_link($dir)) return '';
+    return $dir;
+}
+
+function unbox_remove($name, $delete_data) {
+    $c = unbox_inspect($name);
+    if (!$c || !unbox_is_sandbox($c)) return [false, "$name is not a sandbox."];
+    [$home, $ws, $bak] = [unbox_mount($c, '/home/claude'), unbox_mount($c, '/workspace'), unbox_mount($c, '/backup')];
+    $mounts = array_filter([$home, $ws, $bak]);
+    $dir = unbox_sandbox_dir($name, $home, $ws, $bak);
+    [$rc, $out] = unbox_sh('docker rm -f ' . escapeshellarg($name));
+    if ($rc !== 0) return [false, "Removing the container failed:\n$out"];
+    @unlink(UNBOX_TEMPLATES . "/my-$name.xml");
+    unbox_autostart_set($name, false);
+    foreach (UNBOX_ICON_DIRS as $d) @unlink("$d/$name-icon.png");
+    if (!$delete_data) return [true, "Sandbox $name removed. Its data is kept:\n" . implode("\n", array_map('unbox_rel', $mounts))];
+
+    // Only the standard layout is deleted (see unbox_sandbox_dir).
+    if ($dir === '') {
+        $parents = array_unique(array_map('dirname', $mounts));
+        return [true, "Sandbox $name removed. " . (count($parents) === 1
+            ? 'Unrecognized layout in ' . unbox_rel(reset($parents)) . ', not deleted.'
+            : "Unrecognized layout, not deleted:\n" . implode("\n", array_map('unbox_rel', $mounts)))];
+    }
+    [$rc, $out] = unbox_sh('rm -rf --one-file-system ' . escapeshellarg($dir));
+    return $rc === 0 ? [true, "Sandbox $name and its folder " . unbox_rel($dir) . " removed."]
+                     : [false, "Container removed, but deleting $dir failed:\n$out"];
+}
+
+function unbox_start_stop($name, $start) {
+    $c = unbox_inspect($name);
+    if (!$c || !unbox_is_sandbox($c)) return [false, "$name is not a sandbox."];
+    [$rc, $out] = unbox_sh('docker ' . ($start ? 'start ' : 'stop ') . escapeshellarg($name));
+    return [$rc === 0, $rc === 0 ? "$name " . ($start ? 'started.' : 'stopped.') : $out];
+}
+
+// ---------- host access ----------
+
+// Runs host-access.sh taken from the sandbox's own image: a fresh container from
+// the image never sees changes made inside the sandbox.
+function unbox_host_access($name, $action) {
+    if (!in_array($action, ['on', 'off', 'status', 'key'], true)) return [false, 'Unknown action.'];
+    $c = unbox_inspect($name);
+    if (!$c || !unbox_is_sandbox($c)) return [false, "$name is not a sandbox."];
+    if (empty($c['State']['Running'])) return [false, "$name is not running."];
+    if ($action === 'on' && !unbox_key_state(unbox_mount($c, '/home/claude'))['present'])
+        return [false, "Add $name's SSH key to root's authorized keys first."];
+    $img = escapeshellarg($c['Image']);
+    $cmd = "set -o pipefail; docker run --rm --entrypoint cat $img " . UNBOX_HA
+         . ' | bash -s -- ' . escapeshellarg($name) . ' ' . $action;
+    [$rc, $out] = unbox_sh('bash -c ' . escapeshellarg($cmd));
+    return [$rc === 0, $out];
+}
+
+// New key: the old one is deleted (from the host side), then host-access.sh makes one.
+function unbox_rekey($name) {
+    $c = unbox_inspect($name);
+    if (!$c || !unbox_is_sandbox($c)) return [false, "$name is not a sandbox."];
+    $home = unbox_mount($c, '/home/claude');
+    if ($home === '' || is_link("$home/.ssh")) return [false, "Can't find $name's .ssh folder."];
+    @unlink("$home/.ssh/id_ed25519");
+    @unlink("$home/.ssh/id_ed25519.pub");
+    return unbox_host_access($name, 'key');
+}
+
+// ---------- first start (install Claude) ----------
+
+// Opens a ttyd terminal running the first-start script as the claude user (no
+// firewall capability). The page opens it at /logterminal/unbox-<name>/.
+function unbox_terminal($name) {
+    $c = unbox_inspect($name);
+    if (!$c || !unbox_is_sandbox($c)) return [false, "$name is not a sandbox."];
+    if (empty($c['State']['Running'])) {
+        [$rc, $out] = unbox_sh('docker start ' . escapeshellarg($name));
+        if ($rc !== 0) return [false, "Starting $name failed:\n$out"];
+    }
+    $script = @file_get_contents(__DIR__ . '/first-start.sh');
+    if ($script === false) return [false, 'first-start.sh is missing.'];
+    return unbox_ttyd("unbox-$name", 'docker exec -it -u claude -w /workspace ' . escapeshellarg($name)
+         . ' bash -c ' . escapeshellarg($script) . ' first-start');
+}
+
+// Opens a ttyd terminal attached to Claude's tmux session (as the claude user), at
+// /logterminal/unbox-<name>+claude/ ("+" can't occur in a name). Closing the window
+// only detaches; Claude keeps running.
+function unbox_attach($name) {
+    $c = unbox_inspect($name);
+    if (!$c || !unbox_is_sandbox($c)) return [false, "$name is not a sandbox."];
+    if (empty($c['State']['Running'])) return [false, "$name is not running."];
+    $sh = 'tmux attach -t main || { echo "No Claude terminal to attach to."; sleep 10; }';
+    return unbox_ttyd("unbox-$name+claude", 'docker exec -it -e TERM=xterm-256color -u claude '
+         . escapeshellarg($name) . ' bash -c ' . escapeshellarg($sh));
+}
+
+// One ttyd per tag, for one client; it ends when the window closes.
+function unbox_ttyd($tag, $cmd) {
+    $sock = "/var/tmp/$tag.sock";
+    unbox_sh('pkill -f ' . escapeshellarg('ttyd.* -i ' . preg_quote($sock) . ' '));
+    @unlink($sock);
+    unbox_sh('ttyd-exec -s9 -om1 -i ' . escapeshellarg($sock) . ' ' . $cmd);
+    for ($i = 0; $i < 20 && !file_exists($sock); $i++) usleep(100000);
+    return [true, "/logterminal/$tag/"];
+}
+
+// After the terminal closed: once the first start is done, restart so the loop starts.
+function unbox_finish($name) {
+    foreach (unbox_sandboxes() as $b) {
+        if ($b['name'] !== $name) continue;
+        if (!$b['needs_restart']) return [true, $b['installed'] ? 'Claude is running.' : 'Claude is not set up yet.'];
+        [$rc, $out] = unbox_sh('docker restart ' . escapeshellarg($name));
+        return [$rc === 0, $rc === 0 ? "$name restarted; Claude starts with Remote Control." : $out];
+    }
+    return [false, "$name is not a sandbox."];
+}
+
+// Claude's state from its own status file (~/.claude/sessions/<pid>.json, read from the
+// host side of the home mount): the newest one written since the container started.
+//   'prompt'  it waits for an answer before Remote Control is up (e.g. a startup dialog)
+//   'norc'    running for 30 s or more without Remote Control
+//   ''        fine, or not known (not started yet, no file, a Claude Code without them)
+function unbox_claude_state($c) {
+    $home = unbox_mount($c, '/home/claude');
+    $since = (strtotime($c['State']['StartedAt'] ?? '') ?: 0) * 1000;
+    $best = null;
+    foreach ($home !== '' ? (glob("$home/.claude/sessions/*.json") ?: []) : [] as $f) {
+        if (!is_file($f) || is_link($f) || filesize($f) > 65536) continue;
+        $j = json_decode((string)@file_get_contents($f), true);
+        if (!is_array($j) || ($j['kind'] ?? '') !== 'interactive' || ($j['startedAt'] ?? 0) < $since) continue;
+        if (!$best || $j['startedAt'] > $best['startedAt']) $best = $j;
+    }
+    if (!$best) return '';
+    // a dialog can be open while Remote Control is already connected again
+    if (!empty($best['waitingFor'])) return 'prompt';
+    if (!empty($best['bridgeSessionId'])) return '';
+    return time() * 1000 - $best['startedAt'] >= 30000 ? 'norc' : '';
+}
+
+// Types /remote-control into Claude's terminal, if Claude sits at an empty input line,
+// then waits up to 15 s for the connection.
+function unbox_start_rc($name) {
+    $c = unbox_inspect($name);
+    if (!$c || !unbox_is_sandbox($c) || empty($c['State']['Running'])) return [false, "$name is not running."];
+    if (unbox_claude_state($c) !== 'norc') return [true, 'Remote Control is connected, or Claude is still starting.'];
+    $tmux = 'docker exec -u claude ' . escapeshellarg($name) . ' tmux ';
+    [$rc, $out] = unbox_sh($tmux . 'capture-pane -p -t main');
+    // the input line: the last "❯" line on the screen; anything typed after it stays untouched.
+    // Claude puts a no-break space after the "❯", which \s alone doesn't match.
+    $lines = preg_grep('/^❯/u', explode("\n", $out));
+    if ($rc !== 0 || !$lines || !preg_match('/^❯[\s\x{00A0}]*$/u', end($lines)))
+        return [false, "Claude's input line isn't empty. Open the terminal and type /remote-control there."];
+    unbox_sh($tmux . 'send-keys -t main -l /remote-control');
+    usleep(300000);
+    unbox_sh($tmux . 'send-keys -t main Enter');
+    // Claude asks before connecting; confirm only if "Enable Remote Control" is the selected option
+    for ($i = 0; $i < 10; $i++) {
+        usleep(300000);
+        [$rc, $out] = unbox_sh($tmux . 'capture-pane -p -t main');
+        if ($rc === 0 && preg_match('/^[\s\x{00A0}]*❯[\s\x{00A0}]*1\.[\s\x{00A0}]*Enable Remote Control\b/mu', $out)) {
+            unbox_sh($tmux . 'send-keys -t main Enter');
+            break;
+        }
+    }
+    for ($i = 0; $i < 30; $i++) {
+        usleep(500000);
+        if (unbox_claude_state(unbox_inspect($name) ?: $c) === '') return [true, 'Remote Control is connected.'];
+    }
+    return [false, 'Remote Control did not connect within 15 s. Open the terminal to see why.'];
+}
+
+// The newest Remote Control session link Claude printed in its tmux window.
+function unbox_session_url($name) {
+    $c = unbox_inspect($name);
+    if (!$c || !unbox_is_sandbox($c) || empty($c['State']['Running'])) return [false, ''];
+    // Claude keeps one file per process in ~/.claude/sessions, with the Remote Control
+    // session id; the newest one is the running Claude. Read from the host side of the
+    // home mount (plain small files only); the screen is the fallback, but a cleared
+    // or compacted screen no longer shows the link.
+    $home = unbox_mount($c, '/home/claude');
+    $best = null;
+    foreach ($home !== '' ? (glob("$home/.claude/sessions/*.json") ?: []) : [] as $f) {
+        if (!is_file($f) || is_link($f) || filesize($f) > 65536) continue;
+        $j = json_decode((string)@file_get_contents($f), true);
+        if (!is_array($j) || !preg_match('/^session_[A-Za-z0-9_-]+$/', $j['bridgeSessionId'] ?? '')) continue;
+        if (!$best || ($j['startedAt'] ?? 0) > ($best['startedAt'] ?? 0)) $best = $j;
+    }
+    if ($best) return [true, 'https://claude.ai/code/' . $best['bridgeSessionId']];
+    [, $out] = unbox_sh('docker exec -u claude ' . escapeshellarg($name) . ' tmux capture-pane -p -J -S -5000 -t main');
+    preg_match_all('#https://claude\.ai/code/session_[A-Za-z0-9_-]+#', $out, $m);
+    return $m[0] ? [true, end($m[0])] : [false, ''];
+}

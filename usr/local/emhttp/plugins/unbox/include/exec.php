@@ -1,0 +1,90 @@
+<?php
+/* Unbox - POST action handler, called via $.post() from Unbox.php. Returns JSON. */
+
+require_once __DIR__ . '/lib.php';
+header('Content-Type: application/json');
+set_time_limit(600);
+ignore_user_abort(true);
+
+$a    = $_POST['action'] ?? '';
+$name = $_POST['name'] ?? '';
+$res  = [false, 'Unknown action.'];
+
+switch ($a) {
+case 'list':
+    echo json_encode(['ok' => true, 'sandboxes' => unbox_sandboxes()]);
+    exit;
+
+case 'setup':
+    $cfg = unbox_cfg();
+    if (($_POST['mode'] ?? '') === 'new') {
+        $share = trim($_POST['share'] ?? '');
+        $res = unbox_create_share($share, $_POST['pool'] ?? '');
+        if (!$res[0]) break;
+    } else {
+        $share = $_POST['share'] ?? '';
+        if (!array_key_exists($share, unbox_shares())) { $res = [false, 'Unknown share.']; break; }
+        if (!array_key_exists($share, unbox_usable_shares())) { $res = [false, "Share $share holds more than sandboxes."]; break; }
+        $res = [true, "New sandboxes go to share $share."];
+    }
+    $cfg['SHARE'] = $share;
+    unbox_save_cfg($cfg);
+    break;
+
+case 'rekey':
+    $res = unbox_rekey($name);
+    break;
+
+case 'terminal':
+    $res = unbox_terminal($name);
+    break;
+
+case 'attach':
+    $res = unbox_attach($name);
+    break;
+
+case 'finish':
+    $res = unbox_finish($name);
+    break;
+
+case 'rc':
+    $res = unbox_session_url($name);
+    break;
+
+case 'rcstart':
+    $res = unbox_start_rc($name);
+    break;
+
+case 'create':
+    $res = unbox_create(trim($name), trim($_POST['allow'] ?? ''), unbox_mem_unit($_POST['memory'] ?? ''), trim($_POST['cpus'] ?? ''),
+                        ($_POST['continue'] ?? '1') !== '0');
+    break;
+
+case 'created':
+    $res = unbox_create_done($name);
+    break;
+
+case 'edit':
+    $res = unbox_edit($name, trim($_POST['new'] ?? ''), trim($_POST['allow'] ?? ''), unbox_mem_unit($_POST['memory'] ?? ''), trim($_POST['cpus'] ?? ''),
+                      ($_POST['continue'] ?? '1') !== '0');
+    break;
+
+case 'remove':
+    $res = unbox_remove($name, ($_POST['delete_data'] ?? '') === '1');
+    break;
+
+case 'start':
+case 'stop':
+    $res = unbox_start_stop($name, $a === 'start');
+    break;
+
+case 'autostart':
+    $res = unbox_set_autostart($name, ($_POST['on'] ?? '') === '1');
+    break;
+
+case 'ha':
+    $res = unbox_host_access($name, $_POST['ha'] ?? '');
+    break;
+}
+
+echo json_encode(['ok' => $res[0], 'message' => $res[1]]);

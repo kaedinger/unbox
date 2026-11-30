@@ -1,0 +1,110 @@
+<?xml version='1.0' standalone='yes'?>
+<!DOCTYPE PLUGIN [
+  <!ENTITY name       "unbox">
+  <!ENTITY author     "kaedinger">
+  <!ENTITY version   "2026.11.30.77609">
+  <!ENTITY launch     "Utilities/Unbox">
+  <!ENTITY releaseURL "https://github.com/kaedinger/unbox/releases/latest/download">
+  <!ENTITY pluginURL  "&releaseURL;/unbox.plg">
+]>
+
+<PLUGIN
+  name="&name;"
+  author="&author;"
+  version="&version;"
+  launch="&launch;"
+  pluginURL="&pluginURL;"
+  icon="cubes"
+  min="7.2.0"
+  description="Sandboxed Claude Code containers: create, remove and manage several sandboxes, each firewalled against your LAN, and switch host access per sandbox. All from Utilities > Unbox."
+>
+
+<CHANGES>
+### 2026.11.30.77609
+- Public release
+
+### 2026.11.30.47606-beta
+- fix: a sandbox brought back on the Docker tab gets its icon there again
+
+### 2026.11.30.46364-beta
+- feat: settings or adding a sandbox download the image using Unraid's Docker dialog and creates the container
+- feat: a sandbox shows when Claude waits for an answer in its terminal, and when RC isn't connected, with a start button
+- fix: Install Claude sets Claude Code's renderer setting (tui), so its fullscreen offer can't hold Claude at a restart
+- feat: the Claude warnings in a sandbox row update every 15 s
+- feat: Restart RC confirms Claude's "Enable Remote Control" question itself
+
+### 2026.11.28.78279-beta
+- Initial release: Unbox creates and manages sandboxed Claude Code containers (unbox-sandbox image): share setup, add, edit, rename and remove sandboxes, start/stop, autostart, Install Claude, Open terminal, Open Remote Control, continue the conversation after restarts, host access per sandbox with its SSH key, last backup, stable/beta channel switch
+</CHANGES>
+
+<!--
+  ============================================================
+  Install/upgrade the plugin package (TXZ archive)
+  ============================================================
+-->
+<FILE Name="/boot/config/plugins/&name;/&name;.txz">
+<URL>https://github.com/kaedinger/unbox/releases/download/&version;/&name;-&version;-x86_64-1.txz</URL>
+<SHA256>0000000000000000000000000000000000000000000000000000000000000000</SHA256>
+</FILE>
+
+<FILE Run="/bin/bash">
+<INLINE>
+echo "                                 ##                    "
+echo "                             ##########                "
+echo "                          ################             "
+echo "                         ##################            "
+echo "                        ############     ##            "
+echo "                        #########        ##            "
+echo "                        #########        ##            "
+echo "                        #########        ##            "
+echo "                      ###########     ########         "
+echo "                   ##############################      "
+echo "                 #################################     "
+echo "                 ############    ############    ##    " 
+echo "                 #########       ########        ##    "
+echo "                 ########        ########        ##    "
+echo "                 ########        ########        ##    "
+echo "                 ########      ##########      ###     "
+echo "                    #####  #####    #####  ####        "
+echo "                       #####           #####           "
+echo "                                                       "
+echo "                                                       "
+echo "              #########################################"
+VER="&version;"
+LEFT="  U N B O X  "
+RIGHT="v${VER}  "
+PAD=$(( 39 - ${#LEFT} - ${#RIGHT} ))
+printf "              #%s%${PAD}s%s#\n" "$LEFT" "" "$RIGHT"
+echo "              #########################################"
+echo ""
+removepkg &name; 2>/dev/null
+installpkg /boot/config/plugins/&name;/&name;.txz
+</INLINE>
+</FILE>
+
+<!--
+  =====================================================
+  Post-install
+  =====================================================
+-->
+<FILE Run="/bin/bash">
+<INLINE>
+mkdir -p /boot/config/plugins/unbox
+echo "Unbox plugin installed successfully."
+</INLINE>
+</FILE>
+
+<!--
+  ===============================================
+  Removal: sandboxes (containers, templates, data) and settings stay
+  ===============================================
+-->
+<FILE Run="/bin/bash" Method="remove">
+<INLINE>
+removepkg &name;
+rm -rf /var/run/unbox/channel /var/run/unbox/pending /tmp/plugins/unbox-stable.txt /tmp/plugins/unbox-beta.txt
+echo "Unbox plugin removed. Sandboxes and their data are untouched; config preserved at /boot/config/plugins/unbox/"
+</INLINE>
+</FILE>
+
+</PLUGIN>

@@ -1,0 +1,11 @@
+#!/usr/bin/php -q
+<?php
+/* unbox_pull - pulls the image from unbox.cfg (IMAGE) in Unraid's Docker dialog (openDocker),
+ * with the Docker tab's progress. Started by Unbox via StartCommand.php. */
+
+require_once __DIR__ . '/../include/dialog.php';
+
+// the image comes from the config, not the command line: StartCommand passes arguments through bash
+ub_dialog_start();
+if (ub_pull(unbox_cfg()['IMAGE'] ?? '') === '') ub_log("<br><b>The image is downloaded. Add a sandbox next.</b>");
+ub_dialog_end();

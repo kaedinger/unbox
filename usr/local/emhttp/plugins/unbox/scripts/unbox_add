@@ -1,0 +1,37 @@
+#!/usr/bin/php -q
+<?php
+/* unbox_add NAME - for a sandbox prepared by unbox_create: pulls its image with the Docker
+ * tab's progress, then creates and starts its container from its template, in Unraid's
+ * Docker dialog (openDocker). Like update_container, without its "remove the old
+ * container" step: a new sandbox has none. Unbox settles the outcome afterwards
+ * (unbox_settle_pending). Started by Unbox via StartCommand.php. */
+
+require_once __DIR__ . '/../include/dialog.php';
+
+ub_dialog_start();
+$name = $argv[1] ?? '';
+$tmpl = UNBOX_TEMPLATES . "/my-$name.xml";
+if (!unbox_valid_name($name) || !is_file(UNBOX_PENDING . "/$name") || !is_file($tmpl)) {
+    ub_log("<span class='error'><b>Error:</b> no sandbox " . htmlspecialchars($name) . " is waiting to be created.</span>");
+    ub_dialog_end();
+    exit(1);
+}
+
+$ok = false;
+if (ub_pull(unbox_template_image($tmpl)) === '') {
+    [$cmd, $err] = unbox_docker_cmd($tmpl);
+    $wait = ub_section("Creating container: $name");
+    if ($cmd === '') {
+        ub_stop_wait($wait);
+        ub_log("<span class='error'><b>Error:</b> " . htmlspecialchars($err) . "</span>");
+    } else {
+        $cmd = str_replace('/docker create ', '/docker run -d ', $cmd);
+        $p = popen("$cmd 2>&1", 'r');
+        while (($line = fgets($p)) !== false) ub_log(htmlspecialchars(rtrim($line)));
+        $ok = pclose($p) === 0;
+        ub_stop_wait($wait);
+    }
+}
+ub_log($ok ? "<br><b>Sandbox " . htmlspecialchars($name) . " is created and started. Next: Install Claude in its row.</b>"
+           : "<br><span class='error'><b>Sandbox " . htmlspecialchars($name) . " was not created.</b></span>");
+ub_dialog_end();

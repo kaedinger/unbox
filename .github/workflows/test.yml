@@ -1,0 +1,31 @@
+name: Test
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_call:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: unbox.plg is well-formed XML (a bare & in a script breaks the install)
+        run: python3 -c "import xml.dom.minidom; xml.dom.minidom.parse('unbox.plg')"
+
+      - name: PHP syntax
+        run: find usr -name '*.php' -o -name '*.page' | while read -r f; do php -l "$f" >/dev/null || exit 1; done
+
+      - name: Shell scripts
+        run: |
+          find usr .github -name '*.sh' -print0 | xargs -0 -r bash -n
+          find usr .github -name '*.sh' -print0 | xargs -0 -r shellcheck -S warning
+
+      - name: Package builds
+        run: make package

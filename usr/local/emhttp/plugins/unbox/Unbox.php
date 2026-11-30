@@ -1,0 +1,864 @@
+<?php
+/* Unbox - settings page (Utilities > Unbox). Actions go to include/exec.php. */
+
+require_once __DIR__ . '/include/lib.php';
+
+unbox_settle_pending();   // a sandbox added while the page was left
+$cfg    = unbox_cfg();
+$img    = unbox_image_info();
+$share  = $cfg['SHARE'] ?? '';
+$ready  = $share !== '' && is_dir("/mnt/user/$share");
+$shares = unbox_shares();
+$pools  = unbox_pools();
+$boxes  = unbox_sandboxes();
+$hi     = unbox_host_info();
+// Shares to switch to: empty or holding only sandboxes (share => number of sandboxes).
+$usable = array_filter(unbox_usable_shares(), fn($s) => $s !== $share, ARRAY_FILTER_USE_KEY);
+
+$installed = installed();
+$version   = $installed['version'];
+$h = fn($s) => htmlspecialchars((string)$s, ENT_QUOTES);
+$gb = fn($b) => rtrim(rtrim(number_format($b / 1073741824, 1), '0'), '.') . ' GB';
+$num = fn($x) => rtrim(rtrim(number_format($x, 2), '0'), '.');
+// "6 GB · 4 CPUs": the collapsed "more" line and the Limits row.
+$limits = fn($b) => ($b['memory'] ? $gb($b['memory']) : 'no memory limit') . ' · '
+                  . ($b['cpus'] ? $num($b['cpus']) . ($b['cpus'] == 1 ? ' CPU' : ' CPUs') : 'no CPU limit');
+
+// Current settings per sandbox, for the edit form ("6g" / "512m", as typed in Add).
+$memStr = fn($b) => $b % 1073741824 === 0 ? ($b / 1073741824) . 'g' : (int)round($b / 1048576) . 'm';
+$edit = [];
+foreach ($boxes as $b) $edit[$b['name']] = [
+    'mem' => $b['memory'] ? $memStr($b['memory']) : '', 'memBytes' => $b['memory'],
+    'cpus' => $b['cpus'] ? $num($b['cpus']) : '', 'allow' => $b['allow'], 'cont' => $b['continue'], 'running' => $b['running'],
+    'dirOk' => unbox_sandbox_dir($b['name'], $b['home'], $b['workspace'], $b['backup']) !== '',
+    'share' => unbox_rel(dirname($b['home'], 2)),
+];
+
+// Proposed memory for a new sandbox: what is free right now, in whole GB.
+$memDef = max(1, (int)floor($hi['mem_avail'] / 1073741824)) . 'g';
+
+$js = [
+    'boxes'     => $edit,
+    'memTotal'  => $hi['mem_total'],
+    'memAvail'  => $hi['mem_avail'],
+    'memDef'    => $memDef,
+    'cpus'      => $hi['cpus'],
+    'committed' => array_sum(array_column($boxes, 'memory')),
+    'taken'     => unbox_taken_names(),
+    'ready'     => $ready,
+    'image'     => $img['present'],
+];
+?>
+<style>
+#unbox { --ub-col: 400px; }
+#unbox .ub-head { cursor: pointer; user-select: none; }
+#unbox .ub-head .ub-caret { display: inline-block; width: 1em; transition: transform .15s; }
+#unbox .ub-head.open .ub-caret { transform: rotate(90deg); }
+#unbox dd > * { max-width: var(--ub-col); width: 100%; box-sizing: border-box; overflow-wrap: anywhere; }
+#unbox .ub-line { display: flex; flex-wrap: wrap; align-items: center; column-gap: 10px; row-gap: 4px; margin: 2px 0 6px; }
+#unbox .ub-line input[type=button] { margin: 0; }
+#unbox .ub-line input[type=text], #unbox .ub-line select { margin: 0; flex: 1 1 10em; min-width: 0; }
+#unbox .ub-line input.ub-short { flex: 0 0 6em; width: 6em; }
+#unbox .ub-right { margin-left: auto !important; }
+#unbox input.ub-wide { flex: 1 1 100%; width: 100%; }
+#unbox input.ub-half { flex: 1 1 0; min-width: 0; }
+#unbox .ub-gap { margin-top: 16px; }
+#unbox .ub-gap2 { margin-top: 32px; }
+#unbox .ub-lbl { cursor: help; user-select: none; }
+#unbox .ub-ha-on { color: #e22828; font-weight: bold; }
+#unbox .ub-state { font-weight: bold; }
+#unbox .ub-big, #unbox .ub-state, #unbox .ub-ha > span { font-size: large; }
+#unbox .ub-name { font-size: large; text-transform: uppercase; }
+/* wide enough for the longest label, "Install Claude" (Unraid: bold, uppercase, letter-spaced) */
+#unbox input.ub-btn { width: 150px; min-width: 150px; box-sizing: border-box; }
+/* every line under "more" as tall as the one with the autostart switch */
+/* row-gap 0: a closed help row would otherwise make lines with help taller than those without */
+/* align-content: the first row stays on top, so an opened help box doesn't shift the line up */
+#unbox .ub-more .ub-line { min-height: 28px; row-gap: 0; margin-bottom: 10px; align-content: flex-start; }
+/* the switch floats its parts; keep it from setting the line's height */
+#unbox .ub-switch { display: flex; align-items: center; height: 20px; line-height: 20px; }
+#unbox .ub-up { color: #3c9a3c; }
+#unbox .ub-down { color: #e22828; }
+#unbox .ub-muted { opacity: .7; }
+#unbox .ub-warn { color: #d48a00; font-weight: bold; }
+#unbox .ub-path { font-family: monospace; font-size: .9em; word-break: break-all; }
+#unbox .ub-more-head { cursor: pointer; user-select: none; opacity: .8; margin: 2px 0 6px; }
+#unbox .ub-more { padding-left: 1em; border-left: 2px solid rgba(128,128,128,.3); margin-bottom: 8px; }
+#unbox .ub-box + dt { margin-top: 10px; }
+#unbox .ub-hint { font-size: .9em; margin: 0 0 3px; }
+#unbox .ub-hint:empty { display: none; }
+#unbox .ub-hint.err { color: #e22828; }
+#unbox .ub-hint.warn { color: #d48a00; }
+#unbox dt.ub-has-help { cursor: help; user-select: none; }
+#unbox .ub-help {
+  overflow: hidden; max-height: 0; opacity: 0; flex-basis: 100%;
+  transition: max-height .25s ease, opacity .2s ease, padding .2s ease, margin-top .2s ease, border-color .2s ease;
+  background: #fff; color: #111; font-size: .9em; line-height: 1.5;
+  /* closed: -4px cancels the line's row-gap, so a line with help is as tall as one without */
+  border-radius: 4px; border: 1px solid transparent; padding: 0 10px; margin-top: -4px; box-sizing: border-box;
+}
+#unbox .ub-help.open { opacity: 1; padding: 7px 10px; margin-top: 5px; border-color: #ccc; }
+/* Author footer */
+.ub-footer { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 24px; font-size: 0.85em; }
+.ub-footer-avatar { width: 28px; height: 28px; border-radius: 50%; }
+.ub-footer-sep { opacity: 0.35; }
+/* Release channel switch, bottom right */
+#ub-channel { margin-left: auto; display: flex; align-items: center; gap: .6em; flex-wrap: wrap; }
+#ub-channel .ub-ch-v { opacity: .6; }
+#ub-channel .ub-ch-v.red-text { opacity: 1; }
+#ub-channel .fa-info-circle { cursor: pointer; }
+#ub-channel .switch-button-label { white-space: nowrap; font-size: inherit; }
+#ub-channel #ub-ch-go { margin: 0; padding: 0 1em; height: auto; min-width: 0; line-height: 1.8; font-size: .9em; }
+#ub-msg { white-space: pre-wrap; font-family: monospace; padding: 8px; margin: 8px 0; border-left: 4px solid #888; }
+#ub-msg.ok { border-color: #3c9a3c; } #ub-msg.err { border-color: #e22828; }
+.sweet-alert .ub-swal { text-align: left; font-size: .95em; line-height: 1.5; }
+.sweet-alert .ub-swal textarea { width: 100%; box-sizing: border-box; font-family: monospace; font-size: .85em; margin: 8px 0; }
+.sweet-alert .ub-swal input[type=button] { margin: 0 8px 0 0; }
+/* a button of its own between the text and OK */
+.sweet-alert .ub-swal .ub-swal-btn { margin: 22px 0 10px; text-align: center; }
+.sweet-alert .ub-swal .ub-swal-btn input[type=button] { margin: 0; }
+.sweet-alert .ub-swal.ub-center { text-align: center; }
+</style>
+<link type="text/css" rel="stylesheet" href="/webGui/styles/jquery.switchbutton.css">
+<script src="/webGui/javascript/jquery.switchbutton.js"></script>
+
+<div id="unbox">
+<div id="ub-msg" hidden></div>
+
+<!-- ======================= Sandboxes ======================= -->
+<div class="title ub-head" data-sec="boxes"><span class="left"><span class="ub-caret">&#9656;</span> Sandboxes</span></div>
+<div class="ub-sec" id="ub-sec-boxes" hidden>
+<?php if (!$boxes): ?>
+<dl><dt>&nbsp;</dt><dd class="ub-muted"><?= $ready ? 'No sandboxes yet. Add one below.' : 'Choose a share in Settings first, then add a sandbox.' ?></dd></dl>
+<?php else: ?>
+<dl>
+<?php foreach ($boxes as $b): $n = $h($b['name']); $key = $b['key']; ?>
+  <dt><b class="ub-name"><?=$n?></b></dt>
+  <dd class="ub-box" data-name="<?=$n?>" data-key="<?= $key['present'] ? 1 : 0 ?>">
+
+  <?php if (!$b['installed']): ?>
+    <div class="ub-line">
+      <span class="ub-lbl ub-muted" onclick="ubHelp(this)">Claude not set up yet</span>
+      <input type="button" class="ub-right ub-btn" value="Install Claude" onclick="ubInstall('<?=$n?>')">
+      <div class="ub-help">Opens a terminal in the sandbox for the first start: install Claude Code, log in, accept
+        the bypass-permissions warning. Closing the window restarts the sandbox; Claude then runs with Remote Control.
+        A stopped sandbox is started first.</div>
+    </div>
+  <?php elseif ($b['needs_restart']): ?>
+    <div class="ub-line">
+      <span>Claude is set up, restart to start it</span>
+      <input type="button" class="ub-right ub-btn" value="Restart" onclick="ubFinish('<?=$n?>')">
+    </div>
+  <?php endif; ?>
+
+    <div class="ub-line">
+      <span class="ub-lbl ub-state <?= $b['running'] ? 'ub-up' : 'ub-down' ?>" onclick="ubHelp(this)"><?= $b['running'] ? 'running' : (in_array($b['status'], ['exited', 'created'], true) ? 'stopped' : $h($b['status'])) ?></span>
+      <input type="button" class="ub-right ub-btn" value="<?= $b['running'] ? 'Stop' : 'Start' ?>" onclick="ubAct(this, '<?= $b['running'] ? 'stop' : 'start' ?>', '<?=$n?>')">
+      <div class="ub-help">Stop ends the whole container, Claude included.</div>
+    </div>
+
+  <?php if ($b['running'] && !$key['present']): ?>
+    <div class="ub-line">
+      <input type="button" class="ub-wide" value="Create SSH key…" onclick="ubKey('<?=$n?>', false)"
+        title="Needed for host access: Unraid has to trust this sandbox's own key.">
+    </div>
+  <?php endif; ?>
+
+  <?php if ($b['running']): ?>
+    <div class="ub-line ub-ha">
+      <span class="ub-lbl" onclick="ubHelp(this)">Host access:</span>
+      <span class="ub-ha-state">checking…</span>
+      <div class="ub-help"><b>Off</b> (default): Mode: Bypass permissions; the firewall blocks the LAN and this
+        server. <b>On</b>: Claude can run <code>ssh host</code> and is root on this server. Mode: Manual. Switching
+        restarts Claude; the conversation continues.</div>
+    </div>
+  <?php endif; ?>
+
+  <?php if ($b['running'] && $b['installed'] && !$b['needs_restart']): ?>
+    <div class="ub-claude" data-name="<?=$n?>" data-state="<?=$h($b['claude'])?>"></div>
+    <div class="ub-line">
+      <input type="button" class="ub-half" value="Open terminal" onclick="ubAttach('<?=$n?>')"
+        title="Claude's terminal in a window, e.g. for /resume. Closing the window detaches; Ctrl-C or /exit stops Claude.">
+      <input type="button" class="ub-half" value="Open Remote Control" onclick="ubRemote('<?=$n?>')">
+    </div>
+  <?php endif; ?>
+
+  <?php
+    // One folder per sandbox (<share>/<name>/{home,workspace,backup}); otherwise each mount.
+    $dirs = array_filter([$b['home'], $b['workspace'], $b['backup']]);
+    $base = count(array_unique(array_map('dirname', $dirs))) === 1 ? dirname($b['home']) : '';
+    // The folder the Remove dialog may offer to delete: the same check as unbox_remove.
+    $rmdir = unbox_sandbox_dir($b['name'], $b['home'], $b['workspace'], $b['backup']);
+  ?>
+    <div class="ub-more-head" data-sum="<?= $h($limits($b)) ?>">&#9656; <?= $h($limits($b)) ?> · autostart <?= $b['autostart'] ? 'on' : 'off' ?></div>
+    <div class="ub-more" hidden>
+      <div class="ub-line"><span>Limits:</span> <span><?= $h($limits($b)) ?></span></div>
+      <?php if ($b['allow'] !== ''): ?>
+      <div class="ub-line"><span>LAN exceptions:</span> <span class="ub-path"><?= $h($b['allow']) ?></span></div>
+      <?php endif; ?>
+      <div class="ub-line">
+        <span>After a restart:</span>
+        <span><?= $b['continue'] ? 'Claude continues the conversation' : 'Claude starts a new conversation' ?></span>
+      </div>
+      <?php if ($b['hostname'] !== $b['name']): ?>
+      <div class="ub-line"><span>Remote Control name:</span> <span><?= $h($b['hostname']) ?></span></div>
+      <?php endif; ?>
+      <?php if ($ready): ?>
+      <div class="ub-line">
+        <input type="button" class="ub-wide" value="Edit…" onclick="ubEdit('<?=$n?>')"
+          title="Name, memory, CPUs and LAN exceptions, in the form below">
+      </div>
+      <?php endif; ?>
+      <div class="ub-line ub-gap">
+        <span class="ub-lbl" onclick="ubHelp(this)">Autostart:</span>
+        <span class="ub-right ub-switch"><input type="checkbox" class="ub-auto" <?= $b['autostart'] ? 'checked' : '' ?>></span>
+        <div class="ub-help">On: starts with the array, same as autostart on the Docker tab.</div>
+      </div>
+      <div class="ub-line">
+        <span class="ub-lbl" onclick="ubHelp(this)">Last backup:</span>
+        <span><?= $b['last_backup'] ? date('Y-m-d H:i', $b['last_backup']) : ($b['backup'] ? 'none yet' : 'no backup folder') ?></span>
+        <div class="ub-help"><?php if ($b['last_file']): ?>
+          <span class="ub-path"><?= $h(unbox_rel($b['last_file'])) ?></span><br>
+          <?php endif; ?>
+          <?php if ($b['backup']): ?>A daily archive of Claude's memory, conversations and settings (no login, no
+          keys).
+          <?php else: ?>The sandbox has no backup folder, so it writes no backups.<?php endif; ?></div>
+      </div>
+      <div class="ub-line">
+        <span class="ub-lbl" onclick="ubHelp(this)">Location:</span>
+        <?php if ($base): ?>
+        <span class="ub-path"><?= $h(unbox_rel($base)) ?></span>
+        <?php else: ?>
+        <span class="ub-path"><?= implode('<br>', array_map(fn($d) => $h(unbox_rel($d)), $dirs)) ?></span>
+        <?php endif; ?>
+        <div class="ub-help">Sandbox folders:<br>
+          <b>home</b>: Claude Code itself, its login, settings, memory and conversations (<code>/home/claude</code> in the sandbox).<br>
+          <b>workspace</b>: the projects Claude works on (<code>/workspace</code>).<br>
+          <b>backup</b>: the daily archives (<code>/backup</code>).</div>
+      </div>
+      <?php if ($b['running'] && $key['present']): ?>
+      <div class="ub-line ub-gap">
+        <input type="button" class="ub-wide" value="Recreate SSH key…" onclick="ubKey('<?=$n?>', true)"
+          title="Replaces the sandbox's SSH key, e.g. if it got out. Host access works again once the new line is in root's SSH keys.">
+      </div>
+      <?php endif; ?>
+      <div class="ub-line ub-gap">
+        <input type="button" class="ub-wide" value="Remove <?=$n?>…" onclick="ubRemove('<?=$n?>', '<?= $h($rmdir ? unbox_rel($rmdir) : '') ?>', <?= $h(json_encode($key['present'] ? $key['label'] : null)) ?>)">
+      </div>
+    </div>
+  </dd>
+<?php endforeach; ?>
+</dl>
+<?php endif; ?>
+</div>
+
+<!-- ======================= Add a sandbox ======================= -->
+<?php if ($ready): ?>
+<div class="title ub-head" data-sec="add"><span class="left"><span class="ub-caret">&#9656;</span> <span id="ub-add-title">Add a sandbox</span></span></div>
+<div class="ub-sec" id="ub-sec-add" hidden>
+<dl>
+  <dt class="ub-has-help" onclick="ubHelp(this)">Name</dt>
+  <dd>
+    <div class="ub-hint" id="ub-h-name"></div>
+    <div class="ub-line"><input type="text" id="ub-name" maxlength="63" placeholder="e.g. playpen" autocomplete="off"></div>
+    <div class="ub-help">Name of the container, the sandbox's hostname and its name in Remote Control. Letters,
+      digits, <code>-</code>, <code>_</code> and <code>.</code>.</div>
+  </dd>
+
+  <dt class="ub-has-help" onclick="ubHelp(this)">Memory</dt>
+  <dd>
+    <div class="ub-hint" id="ub-h-mem"></div>
+    <div class="ub-line"><input type="text" class="ub-short" id="ub-mem" value="<?=$memDef?>" autocomplete="off"></div>
+    <div class="ub-help">Upper limit, not reserved. <code>6g</code> or <code>512m</code>. This server:
+      <?= $gb($hi['mem_total']) ?> total, <?= $gb($hi['mem_avail']) ?> free. Claude Code needs about 1–2 GB; builds
+      and tests more.</div>
+  </dd>
+
+  <dt class="ub-has-help" onclick="ubHelp(this)">CPUs</dt>
+  <dd>
+    <div class="ub-hint" id="ub-h-cpus"></div>
+    <div class="ub-line"><input type="text" class="ub-short" id="ub-cpus" value="4" autocomplete="off"></div>
+    <div class="ub-help">CPU time limit: <code>4</code> = four cores' worth, <code>0.5</code> = half a core, spread
+      over all cores. 0.01 to <?= (int)$hi['cpus'] ?>.</div>
+  </dd>
+
+  <dt class="ub-has-help" onclick="ubHelp(this)">LAN exceptions</dt>
+  <dd>
+    <div class="ub-hint" id="ub-h-allow"></div>
+    <div class="ub-line"><input type="text" id="ub-allow" placeholder="e.g. 192.168.1.10:3000" autocomplete="off"></div>
+    <div class="ub-help">Allowed LAN targets, space-separated, as <code>IPv4:port</code> or
+      <code>IPv4/prefix:port</code> (TCP), e.g. <code>192.168.1.10:3000</code>. Internet is open.</div>
+  </dd>
+
+  <dt class="ub-has-help" onclick="ubHelp(this)">Conversation</dt>
+  <dd>
+    <div class="ub-line"><label><input type="checkbox" id="ub-cont" checked> continue after a restart</label></div>
+    <div class="ub-help">On: after a restart (Start/Stop, image update, reboot, crash) Claude continues the last
+      conversation. Off: a new conversation each time; old ones stay in the history. Running processes end either
+      way. If continuing fails, a new one starts. Switching host access always continues.</div>
+  </dd>
+
+  <dt>&nbsp;</dt>
+  <dd>
+    <div class="ub-hint" id="ub-h-save"></div>
+    <div class="ub-line">
+      <input type="button" id="ub-add" value="Add sandbox" onclick="ubSave()" disabled>
+      <input type="button" id="ub-cancel" value="Cancel" onclick="ubCancel()" hidden>
+    </div>
+  </dd>
+</dl>
+</div>
+<?php endif; ?>
+
+<!-- ======================= Settings ======================= -->
+<div class="title ub-head" data-sec="settings"><span class="left"><span class="ub-caret">&#9656;</span> Settings</span></div>
+<div class="ub-sec" id="ub-sec-settings" hidden>
+<dl>
+  <dt class="ub-has-help" onclick="ubHelp(this)">Image</dt>
+  <dd>
+    <div class="ub-line">
+      <?php if ($img['present']): ?>
+      <span>unbox-sandbox <?= $img['version'] !== '' ? 'v' . $h($img['version']) : '' ?> <span class="ub-muted">· <?= $gb($img['size']) ?></span></span>
+      <?php else: ?>
+      <span class="ub-muted">not downloaded yet</span>
+      <input type="button" class="ub-right ub-btn" value="Download" onclick="ubPull()">
+      <?php endif; ?>
+    </div>
+    <div class="ub-help"><span class="ub-path"><?= $h($img['image']) ?></span>, the image new sandboxes are made from. Adding a sandbox downloads it if needed. Updates: Docker tab.</div>
+  </dd>
+  <dt class="ub-has-help" onclick="ubHelp(this)">Share</dt>
+  <dd>
+    <?php if ($ready): ?>
+    <div class="ub-line"><span class="ub-path"><?=$h($share)?></span>
+      <input type="button" class="ub-right ub-btn" value="Change…" onclick="$('#ub-share-form').prop('hidden', false); $(this).remove()"></div>
+    <?php endif; ?>
+    <div class="ub-help">Location for new sandboxes</div>
+    <div id="ub-share-form" <?= $ready ? 'hidden' : '' ?>>
+      <div class="ub-hint" id="ub-h-share"></div>
+      <div class="ub-line ub-gap"><label><input type="radio" name="ub-mode" value="new" checked> Create a new share</label></div>
+      <div class="ub-line" style="padding-left:1.6em; flex-wrap:nowrap">
+        <input type="text" id="ub-newshare" value="<?= $ready ? '' : 'claude-sandbox' ?>" maxlength="40" placeholder="share name">
+        <span>on</span>
+        <select id="ub-pool" style="flex:0 0 auto; width:auto; min-width:9em"><?php foreach ($pools as $p) echo '<option>' . $h($p) . '</option>'; ?>
+          <option value="">array</option></select>
+      </div>
+      <div class="ub-line ub-gap2"><label><input type="radio" name="ub-mode" value="existing" <?= $usable ? '' : 'disabled' ?>>
+        Use an existing share</label></div>
+      <div class="ub-line" style="padding-left:1.6em">
+        <?php if ($usable): ?>
+        <select id="ub-share"><?php foreach ($usable as $s => $n)
+          echo '<option value="' . $h($s) . '">' . $h($s) . ' (' . ($n ? $n . ($n === 1 ? ' sandbox' : ' sandboxes') : 'empty') . ')</option>'; ?></select>
+        <?php else: ?>
+        <span class="ub-muted">There's no share that is empty or holds sandboxes.</span>
+        <?php endif; ?>
+      </div>
+      <!-- not labelled "Apply": Unraid disables those until a form field changes -->
+      <div class="ub-line ub-gap2"><input type="button" class="ub-btn" id="ub-setup" value="Create share" onclick="ubSetup()"></div>
+    </div>
+  </dd>
+</dl>
+</div>
+
+<div class="ub-footer">
+  Made with ♥ by
+  <img src="https://github.com/kaedinger.png" alt="kaedinger" class="ub-footer-avatar">
+  <a href="https://kaedinger.de" target="_blank" rel="noopener">kaedinger</a>
+  <span class="ub-footer-sep">·</span>
+  <a href="<?= UNBOX_REPO ?>" target="_blank" rel="noopener">GitHub / Issues</a>
+  <span class="ub-footer-sep">·</span>
+  <a href="https://github.com/sponsors/kaedinger" target="_blank" rel="noopener">Sponsor ♥ - THANK YOU</a>
+  <span class="ub-footer-sep">·</span>
+  <a href="https://www.paypal.com/donate/?hosted_button_id=D6BD4J5QKM79U" target="_blank" rel="noopener">Donate ♥ - THANK YOU</a>
+  <div id="ub-channel" title="Installed: Unbox v<?= $h($version) ?>">
+    <input type="checkbox" id="ub-ch-switch">
+    <button type="button" id="ub-ch-go" disabled>Switch</button>
+  </div>
+</div>
+</div>
+
+<script>
+// Release channel switch: STABLE vX (i) [switch] BETA vY (i) [Switch/Update] - as in Unwake
+(function () {
+  var CH  = '/plugins/unbox/include/channel.php';
+  var ins = <?= json_encode($installed) ?>;
+  var dat = null;
+  var sw  = $('#ub-ch-switch'), go = $('#ub-ch-go');
+
+  function base(v) { return String(v).replace(/-beta$/, ''); }
+  function newer(ch) { return !!(dat && dat[ch]) && base(dat[ch].version) > base(ins.version); }
+  function label(name, ch) {
+    var v = (dat && dat[ch]) ? dat[ch].version : (ch === ins.channel ? ins.version : 'unknown');
+    var info = (dat && dat[ch])
+      ? " <i class='fa fa-info-circle fa-fw blue-text' title='Release Notes' onclick=\"event.stopPropagation();openChanges('showchanges " + dat[ch].notes + "','Release Notes')\"></i>"
+      : '';
+    return name + " <span class='ub-ch-v" + (newer(ch) ? " red-text" : "") + "'>v" + $('<i>').text(v).html() + "</span>" + info;
+  }
+  function target() { return sw.is(':checked') ? 'beta' : 'stable'; }
+  function render() {
+    sw.switchButton('option', 'off_label', label('STABLE', 'stable'));
+    sw.switchButton('option', 'on_label',  label('BETA', 'beta'));
+    var t = target(), own = t === ins.channel, upd = own && newer(t);
+    go.text(upd ? 'Update' : 'Switch').prop('disabled', !dat || !dat[t] || (own && !upd));
+  }
+  function load(refresh) {
+    $.get(CH, { action: 'versions', refresh: refresh ? 1 : 0 }, function (d) {
+      dat = d; ins = d.installed; render();
+    }, 'json').fail(function () { dat = null; render(); });
+  }
+  function note(t) {
+    var v = dat[t].version;
+    return "This installs <b>v" + v + "</b> now.<br><br>" +
+      (t === 'beta'
+        ? "From then on, the Plugins page offers beta versions as updates. Betas get new features first, but are tested less than stable releases.<br><br>"
+        : "From then on, the Plugins page only offers stable releases as updates." +
+          (base(ins.version) > v ? " <b>This is a downgrade.</b>" : "") + "<br><br>") +
+      "Sandboxes and settings stay as they are. Switching back is possible at any time.";
+  }
+  go.click(function () {
+    var t = target();
+    if (!dat || !dat[t]) return;
+    if (t === ins.channel) {
+      if (newer(t)) openPlugin('plugin install ' + dat[t].url, 'Update Unbox', 'unbox', 'ubChannelDone');
+      return;
+    }
+    swal({ title: 'Switch to the ' + t + ' channel?', text: note(t), html: true, type: 'warning',
+           showCancelButton: true, confirmButtonText: 'Switch', cancelButtonText: 'Cancel' }, function (ok) {
+      if (!ok) return;
+      setTimeout(function () {
+        openPlugin('plugin install ' + dat[t].url + ' forced', 'Switch Unbox to the ' + t + ' channel', 'unbox', 'ubChannelDone');
+      }, 300);
+    });
+  });
+  window.ubChannelDone = function () {
+    $.post(CH, { action: 'check' }).always(function () { location.reload(); });
+  };
+  sw.switchButton({ labels_placement: 'both', checked: ins.channel === 'beta', clear: false,
+                    off_label: label('STABLE', 'stable'), on_label: label('BETA', 'beta') });
+  sw.change(render);
+  load(0);
+})();
+</script>
+
+<script>
+(function () {
+  var EXEC = '/plugins/unbox/include/exec.php';
+  var UB = <?= json_encode($js) ?>;
+
+  // ---------- plumbing ----------
+  function esc(s) { return $('<div>').text(String(s)).html(); }
+  function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) {} return null; }
+
+  // Result of an action: Unraid's dialog, or a box at the top if it's missing.
+  function say(title, text, ok, then) {
+    if (typeof swal === 'function') {
+      swal({ title: title, text: text ? '<pre class="ub-swal" style="white-space:pre-wrap">' + esc(text) + '</pre>' : '',
+             html: true, type: ok ? 'success' : 'error' }, function () { then && then(); });
+    } else {
+      $('#ub-msg').text(title + (text ? '\n' + text : '')).removeClass('ok err').addClass(ok ? 'ok' : 'err').prop('hidden', false);
+      then && setTimeout(then, 1500);
+    }
+  }
+  function post(data, done) {
+    data.csrf_token = csrf_token;
+    var btns = $('#unbox input[type=button]').not(':disabled');
+    btns.prop('disabled', true);
+    return $.post(EXEC, data, null, 'json')
+      .done(function (r) { done ? done(r) : say(r.ok ? 'Done' : 'That didn\'t work', r.message, r.ok, r.ok ? reload : null); })
+      .fail(function (x) { say('Error', x.status + ' ' + x.statusText, false); })
+      .always(function () { btns.prop('disabled', false); validate(); });
+  }
+  function reload() { location.reload(); }
+
+  // ---------- folding and help ----------
+  var DEF = { boxes: true, add: true, settings: true };
+  function setSec(sec, open) {
+    $('.ub-head[data-sec=' + sec + ']').toggleClass('open', open);
+    $('#ub-sec-' + sec).prop('hidden', !open);
+  }
+  $('#unbox .ub-head').each(function () {
+    var sec = $(this).data('sec'), s = store('unbox.sec.' + sec);
+    setSec(sec, s === null ? DEF[sec] : s === '1');
+  }).on('click', function () {
+    var sec = $(this).data('sec'), open = !$(this).hasClass('open');
+    setSec(sec, open);
+    store('unbox.sec.' + sec, open ? '1' : '0');
+  });
+  if (!UB.ready || !UB.image) setSec('settings', true);
+  if (!Object.keys(UB.boxes).length) setSec('add', true);
+
+  window.ubHelp = function (el) {
+    var help = el.tagName === 'DT' ? $(el).nextAll('dd').first().children('.ub-help')[0]
+                                   : $(el).closest('.ub-line').children('.ub-help')[0];
+    if (!help) return;
+    if (help.classList.contains('open')) {
+      help.style.maxHeight = help.scrollHeight + 'px'; help.offsetHeight;
+      help.style.maxHeight = ''; help.classList.remove('open');
+    } else {
+      help.style.maxHeight = (help.scrollHeight + 16) + 'px'; help.classList.add('open');
+      setTimeout(function () { if (help.classList.contains('open')) help.style.maxHeight = 'none'; }, 260);
+    }
+  };
+
+  // ---------- add a sandbox: checks while typing ----------
+  function gb(b) { return (Math.round(b / 107374182.4) / 10) + ' GB'; }
+  function memBytes(s) {
+    var m = /^([0-9]+(?:\.[0-9]+)?)([kmg]?)$/i.exec(s.trim());   // a plain number is GB
+    return m ? m[1] * { k: 1024, m: 1048576, g: 1073741824 }[m[2].toLowerCase() || 'g'] : 0;
+  }
+  function allowOk(e) {
+    var m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\/(\d{1,2}))?:(\d{1,5})$/.exec(e);
+    if (!m) return false;
+    for (var i = 1; i <= 4; i++) if (+m[i] > 255) return false;
+    if (m[5] !== undefined && +m[5] > 32) return false;
+    return +m[6] >= 1 && +m[6] <= 65535;
+  }
+  function hint(id, text, cls) { $('#ub-h-' + id).text(text || '').removeClass('err warn').addClass(cls || ''); }
+
+  // The form adds a sandbox, or edits EDIT (a sandbox's name) after "Edit…".
+  var EDIT = null;
+  function allowList() { return $('#ub-allow').val().trim().split(/\s+/).filter(Boolean).join(' '); }
+  // 'none', 'live' (memory/CPUs, nothing restarts) or 'recreate' (name, LAN exceptions, conversation)
+  function editKind() {
+    var b = UB.boxes[EDIT];
+    if ($('#ub-name').val().trim() !== EDIT || allowList() !== b.allow || $('#ub-cont').prop('checked') !== b.cont) return 'recreate';
+    if (memBytes($('#ub-mem').val()) !== b.memBytes || +$('#ub-cpus').val().trim() !== +b.cpus) return 'live';
+    return 'none';
+  }
+
+  // The recreated container already has the form's setting.
+  function restartsIn() { return $('#ub-cont').prop('checked') ? 'and continues the conversation' : 'in a new conversation'; }
+
+  function validate() {
+    if (!$('#ub-add').length) return;
+    var ok = true, box = EDIT ? UB.boxes[EDIT] : null;
+
+    var name = $('#ub-name').val().trim();
+    if (!name) { hint('name', ''); ok = false; }
+    else if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/.test(name)) { hint('name', 'Letters, digits, "-", "_" and "." only, starting with a letter or digit.', 'err'); ok = false; }
+    else if (name !== EDIT && UB.taken.indexOf(name) >= 0) { hint('name', 'A container or Docker template named ' + name + ' already exists.', 'err'); ok = false; }
+    else if (EDIT && name !== EDIT && box.running) { hint('name', 'Stop ' + EDIT + ' first: a sandbox is only renamed while it\'s stopped.', 'err'); ok = false; }
+    else if (EDIT && name !== EDIT && !box.dirOk) { hint('name', EDIT + '\'s folders aren\'t in one folder of its own, so it can\'t be renamed.', 'err'); ok = false; }
+    else hint('name', '');
+
+    var ms = $('#ub-mem').val().trim(), mem = memBytes(ms), committed = UB.committed - (box ? box.memBytes : 0);
+    if (!ms) { hint('mem', ''); ok = false; }
+    else if (!mem) { hint('mem', 'A number, in GB (6 or 6g) or MB (512m).', 'err'); ok = false; }
+    else if (mem < 512 * 1048576) { hint('mem', 'At least 512m.', 'err'); ok = false; }
+    else if (UB.memTotal && mem > UB.memTotal) { hint('mem', 'More than this server has (' + gb(UB.memTotal) + ').', 'err'); ok = false; }
+    else if (UB.memTotal && committed + mem > UB.memTotal)
+      hint('mem', 'Together with the other sandboxes\' limits (' + gb(committed) + ') that\'s more than this server\'s ' + gb(UB.memTotal) + '. OK as long as they don\'t all use it at once.', 'warn');
+    else if (UB.memAvail && mem > UB.memAvail && !(box && mem <= box.memBytes))
+      hint('mem', 'Only ' + gb(UB.memAvail) + ' are free right now. If the sandbox uses it all, other things run short.', 'warn');
+    else hint('mem', '');
+
+    var cs = $('#ub-cpus').val().trim();
+    if (!cs) { hint('cpus', ''); ok = false; }
+    else if (!/^[0-9]+(\.[0-9]{1,2})?$/.test(cs) || +cs < 0.01 || +cs > UB.cpus) { hint('cpus', '0.01 to ' + UB.cpus + ', at most two decimals.', 'err'); ok = false; }
+    else hint('cpus', '');
+
+    var bad = $('#ub-allow').val().trim().split(/\s+/).filter(function (e) { return e && !allowOk(e); });
+    if (bad.length) { hint('allow', 'Not IPv4:port or IPv4/prefix:port: ' + bad.join(' '), 'err'); ok = false; }
+    else hint('allow', '');
+
+    // Editing: say what saving does before it's done.
+    if (EDIT) {
+      var kind = ok ? editKind() : '', newName = name !== EDIT;
+      if (kind === 'none') { hint('save', 'Nothing changed yet.'); ok = false; }
+      else if (kind === 'live') hint('save', 'Memory and CPUs change right away; nothing restarts.');
+      else if (kind === 'recreate')
+        hint('save', box.running
+          ? 'The container is recreated with the same folders: Claude restarts ' + restartsIn() + ', everything running in the sandbox ends, and host access goes back to off.'
+          : 'The container is recreated with the same folders' + (newName ? ', its folder becomes ' + box.share + '/' + name + ', and it is started.' : '.'),
+          box.running ? 'warn' : '');
+      else hint('save', '');
+    }
+
+    $('#ub-add').prop('disabled', !ok);
+  }
+  // "6" means 6g: the unit is added once the field is left (and before saving).
+  function memUnit() { var f = $('#ub-mem'), v = f.val().trim(); if (/^[0-9]+(\.[0-9]+)?$/.test(v)) f.val(v + 'g'); }
+  $('#ub-mem').on('change', memUnit);
+  $('#ub-name, #ub-mem, #ub-cpus, #ub-allow, #ub-cont').on('input change', validate);
+  validate();
+
+  window.ubEdit = function (name) {
+    var b = UB.boxes[name];
+    EDIT = name;
+    $('#ub-name').val(name); $('#ub-mem').val(b.mem); $('#ub-cpus').val(b.cpus); $('#ub-allow').val(b.allow); $('#ub-cont').prop('checked', b.cont);
+    $('#ub-add-title').text('Edit ' + name.toUpperCase());
+    $('#ub-add').val('Save changes'); $('#ub-cancel').prop('hidden', false);
+    setSec('add', true);
+    validate();
+    $('html, body').animate({ scrollTop: $('.ub-head[data-sec=add]').offset().top - 60 }, 200);
+  };
+  // called by Unraid once the Docker dialog is closed and its command has ended
+  window.ubAddDone = function (name) {
+    post({ action: 'created', name: name }, function (r) {
+      if (r.ok) { store('unbox.sec.boxes', '1'); reload(); }  // the Docker dialog said it already
+      else say('Not added', r.message, false, reload);
+    });
+  };
+  window.ubPull = function () { openDocker('unbox_pull', 'Download the sandbox image', 'unbox', 'ubPullDone'); };
+  window.ubPullDone = reload;
+
+  window.ubCancel = function () {
+    EDIT = null;
+    $('#ub-name').val(''); $('#ub-mem').val(UB.memDef); $('#ub-cpus').val('4'); $('#ub-allow').val(''); $('#ub-cont').prop('checked', true);
+    $('#ub-add-title').text('Add a sandbox');
+    $('#ub-add').val('Add sandbox'); $('#ub-cancel').prop('hidden', true);
+    hint('save', '');
+    validate();
+  };
+
+  window.ubSave = function () {
+    memUnit();
+    var data = { name: $('#ub-name').val().trim(), allow: allowList(),
+                 memory: $('#ub-mem').val().trim(), cpus: $('#ub-cpus').val().trim(),
+                 continue: $('#ub-cont').prop('checked') ? '1' : '0' };
+    if (!EDIT) {
+      $('#ub-add').val('Adding…');
+      // prepared here; scripts/unbox_add pulls the image, creates and starts it in Unraid's Docker dialog
+      return post($.extend(data, { action: 'create' }), function (r) {
+        $('#ub-add').val('Add sandbox');
+        if (!r.ok) return say('Not added', r.message, false);
+        openDocker('unbox_add ' + r.message, 'Add sandbox ' + esc(r.message), r.message, 'ubAddDone');
+      });
+    }
+    var old = EDIT, box = UB.boxes[old];
+    var go = function () {
+      $('#ub-add').val('Saving…');
+      post({ action: 'edit', name: old, new: data.name, allow: data.allow, memory: data.memory, cpus: data.cpus,
+             continue: data.continue }, function (r) {
+        $('#ub-add').val('Save changes');
+        if (!r.ok) return say('Not changed', r.message, false);
+        if (data.name !== old) {   // the details' open/closed state moves with the name
+          var m = store('unbox.more.' + old);
+          if (m !== null) store('unbox.more.' + data.name, m);
+        }
+        say('Saved', r.message, true, reload);
+      });
+    };
+    if (editKind() !== 'recreate' || !box.running) return go();
+    swal({ title: 'Recreate ' + esc(old) + '?', type: 'warning', html: true, showCancelButton: true,
+           confirmButtonText: 'Recreate', closeOnConfirm: false,
+           text: '<div class="ub-swal ub-center">Claude restarts ' + restartsIn()
+               + ($('#ub-cont').prop('checked') ? '' : ' (the old one stays in its history)')
+               + ', everything running in the sandbox ends, and host access goes back to off.'
+               + ' The folders stay as they are.</div>' },
+      function (yes) { if (yes) go(); });
+  };
+
+  // ---------- settings ----------
+  $('input[name=ub-mode]').on('change', function () {
+    $('#ub-setup').val(this.value === 'new' ? 'Create share' : 'Use this share');
+  });
+  window.ubSetup = function () {
+    var mode = $('input[name=ub-mode]:checked').val();
+    var share = mode === 'new' ? $('#ub-newshare').val().trim() : $('#ub-share').val();
+    // Unraid's rules for new share names
+    if (mode === 'new' && (!/^[A-Za-z][A-Za-z0-9._-]{0,39}$/.test(share) || /\.$/.test(share))) {
+      $('#ub-h-share').text('Share name: letters, digits, "-", "_" and ".", starting with a letter, not ending with ".".').addClass('err');
+      return;
+    }
+    $('#ub-h-share').text('');
+    post({ action: 'setup', mode: mode, share: share, pool: $('#ub-pool').val() }, function (r) {
+      if (!r.ok || mode !== 'new' || typeof swal !== 'function') return say(r.ok ? 'Done' : 'That didn\'t work', r.message, r.ok, r.ok ? reload : null);
+      // New share: its Unraid settings (export, security, ...) are one click away.
+      swal({ title: 'Done', type: 'success', html: true, confirmButtonText: 'OK',
+             text: '<div class="ub-swal ub-center"><p>' + esc(r.message) + '</p>'
+               + '<div class="ub-swal-btn"><input type="button" value="Edit share ' + esc(share) + '" onclick="window.open(\'/Shares/Share?name='
+               + encodeURIComponent(share) + '\', \'_blank\')"></div></div>' }, reload);
+    });
+  };
+
+  // ---------- sandbox actions ----------
+  // Start/stop: the row shows it; a dialog only if it fails.
+  window.ubAct = function (btn, a, name) {
+    $(btn).closest('.ub-line').find('.ub-state').removeClass('ub-up ub-down').text(a === 'start' ? 'starting…' : 'stopping…');
+    post({ action: a, name: name }, function (r) { r.ok ? reload() : say('That didn\'t work', r.message, false, reload); });
+  };
+
+  // "more" per sandbox: collapsed it shows limits and autostart, open "Details"; remembered.
+  function setMore(head, open) {
+    head.next('.ub-more').prop('hidden', !open);
+    var auto = head.next('.ub-more').find('.ub-auto').prop('checked');
+    head.text(open ? '▾ Details' : '▸ ' + head.data('sum') + ' · autostart ' + (auto ? 'on' : 'off'));
+  }
+  $('#unbox .ub-more-head').each(function () {
+    setMore($(this), store('unbox.more.' + $(this).closest('.ub-box').data('name')) === '1');
+  }).on('click', function () {
+    var head = $(this), open = head.next('.ub-more').prop('hidden');
+    setMore(head, open);
+    store('unbox.more.' + head.closest('.ub-box').data('name'), open ? '1' : '0');
+  });
+
+  // Autostart: Unraid's switch, same as on the Docker tab.
+  if ($.fn.switchButton) $('#unbox .ub-auto').switchButton({ labels_placement: 'right', on_label: 'On', off_label: 'Off' });
+  $('#unbox .ub-auto').on('change', function () {
+    var cb = this, name = $(cb).closest('.ub-box').data('name');
+    $.post(EXEC, { action: 'autostart', name: name, on: cb.checked ? '1' : '0', csrf_token: csrf_token }, null, 'json')
+      .done(function (r) { if (!r.ok) say('Autostart', r.message, false, reload); })
+      .fail(function (x) { say('Autostart', x.status + ' ' + x.statusText, false, reload); });
+  });
+  window.ubFinish = function (name) { post({ action: 'finish', name: name }); };
+
+  window.ubInstall = function (name) {
+    var w = window.open('', 'unbox-' + name, 'width=1100,height=760');
+    post({ action: 'terminal', name: name }, function (r) {
+      if (!r.ok) { if (w) w.close(); say('Can\'t open the terminal', r.message, false); return; }
+      if (!w) { say('Pop-up blocked', 'Allow pop-ups for this page and try again.', false); return; }
+      setTimeout(function () { w.location = r.message; w.focus(); }, 300);
+      var t = setInterval(function () {
+        if (!w.closed) return;
+        clearInterval(t);
+        post({ action: 'finish', name: name }, function (f) {
+          if (/not set up/.test(f.message)) reload();
+          else say(f.ok ? 'Claude is starting' : 'Restart failed', f.message, f.ok, reload);
+        });
+      }, 1000);
+    });
+  };
+
+  window.ubAttach = function (name) {
+    var w = window.open('', 'unbox-' + name + '-claude', 'width=1100,height=760');
+    post({ action: 'attach', name: name }, function (r) {
+      if (!r.ok) { if (w) w.close(); say('Can\'t open the terminal', r.message, false); return; }
+      if (!w) { say('Pop-up blocked', 'Allow pop-ups for this page and try again.', false); return; }
+      setTimeout(function () { w.location = r.message; w.focus(); }, 300);
+    });
+  };
+
+  // Claude's state per running sandbox: shown at load, then checked every 15 s in place.
+  function claudeShow(el, st) {
+    var name = $(el).attr('data-name');
+    $(el).attr('data-shown', st).html(
+      st === 'prompt' ? '<div class="ub-line ub-warn">Claude is waiting for an answer in its terminal</div>'
+      : st === 'norc' ? '<div class="ub-line"><span class="ub-warn">Remote Control isn\'t connected</span>'
+                      + '<input type="button" class="ub-right ub-btn" value="Restart RC" onclick="ubRcStart(\'' + name + '\')"></div>'
+      : '');
+  }
+  $('.ub-claude').each(function () { claudeShow(this, $(this).attr('data-state')); });
+  if ($('.ub-claude').length) setInterval(function () {
+    if (document.hidden) return;
+    $.post(EXEC, { action: 'list' }, null, 'json').done(function (r) {
+      if (!r.ok) return;
+      $.each(r.sandboxes, function (_, b) {
+        var el = $('.ub-claude').filter(function () { return $(this).attr('data-name') === b.name; })[0];
+        if (el && $(el).attr('data-shown') !== (b.claude || '')) claudeShow(el, b.claude || '');
+      });
+    });
+  }, 15000);
+
+  window.ubRcStart = function (name) {
+    post({ action: 'rcstart', name: name }, function (r) {
+      say(r.ok ? 'Remote Control' : 'Remote Control not started', r.message, r.ok, reload);
+    });
+  };
+
+  window.ubRemote = function (name) {
+    var w = window.open('about:blank', '_blank');
+    post({ action: 'rc', name: name }, function (r) {
+      var url = r.ok && /^https:\/\/claude\.ai\/code\//.test(r.message) ? r.message : 'https://claude.ai/code';
+      if (w) w.location = url; else window.open(url, '_blank');
+    });
+  };
+
+  function copy(text) {
+    var ta = $('#ub-keyline')[0];
+    if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(text); return true; }
+    ta.focus(); ta.select();
+    try { return document.execCommand('copy'); } catch (e) { return false; }
+  }
+
+  function showKey(name, out) {
+    var line = (out.split('\n').filter(function (l) { return /^from=/.test(l); })[0] || '').trim();
+    if (!line) { say('No key', out, false); return; }
+    var html = '<div class="ub-swal">'
+      + '<p>Host access lets Claude in <b>' + esc(name) + '</b> log in to this server as root over SSH, only while you'
+      + ' switch it on. For that, Unraid has to trust the sandbox\'s key once:</p>'
+      + '<ol><li>Open <b>Users › root</b> (button below, opens in a new tab).</li>'
+      + '<li>Add this line to <b>SSH authorized keys</b>, on a line of its own. A line for an older key of this sandbox can go.</li>'
+      + '<li>Click <b>Apply</b> there, then <b>Done</b> here.</li></ol>'
+      + '<textarea id="ub-keyline" rows="4" readonly>' + esc(line) + '</textarea>'
+      + '<input type="button" id="ub-copy" value="Copy line"> '
+      + '<input type="button" value="Open Users › root" onclick="window.open(\'/Users/UserEdit?name=root\', \'_blank\')">'
+      + ' <span id="ub-copied" class="ub-muted"></span></div>';
+    swal({ title: 'SSH key for ' + esc(name), text: html, html: true, confirmButtonText: 'Done' }, reload);
+    $('#ub-copy').on('click', function () { $('#ub-copied').text(copy(line) ? 'copied' : 'select the line and copy it'); });
+  }
+
+  window.ubKey = function (name, renew) {
+    var go = function () {
+      post({ action: renew ? 'rekey' : 'ha', name: name, ha: 'key' }, function (r) {
+        r.ok ? showKey(name, r.message) : say('No key', r.message, false);
+      });
+    };
+    if (!renew) return go();
+    swal({ title: 'New SSH key for ' + esc(name) + '?', html: true, type: 'warning', showCancelButton: true,
+           confirmButtonText: 'Create new key', closeOnConfirm: false,
+           text: 'The current key is deleted. Host access only works again once you\'ve replaced its line in'
+               + ' root\'s SSH authorized keys with the new one.' }, function (yes) { if (yes) go(); });
+  };
+
+  window.ubRemove = function (name, dir, keyLabel) {
+    // Removed: if root still trusts the sandbox's key, say which line to delete in Users › root.
+    var removed = function (data) {
+      if (keyLabel === null || keyLabel === undefined) return post(data);
+      post(data, function (r) {
+        if (!r.ok || typeof swal !== 'function') return say(r.ok ? 'Done' : 'That didn\'t work', r.message, r.ok, r.ok ? reload : null);
+        swal({ title: 'Done', type: 'success', html: true, confirmButtonText: 'OK',
+               text: '<div class="ub-swal">' + esc(r.message)
+                 + '<p>Don\'t forget to remove the SSH key: Remove its line'
+                 + (keyLabel ? ' (ending in <b>' + esc(keyLabel) + '</b>)' : '')
+                 + ' from <b>SSH authorized keys</b> in Users › root.</p>'
+                 + '<input type="button" value="Open Users › root" onclick="window.open(\'/Users/UserEdit?name=root\', \'_blank\')">'
+                 + '</div>' }, reload);
+      });
+    };
+    swal({ title: 'Remove ' + esc(name) + '?', type: 'warning', html: true, showCancelButton: true,
+           confirmButtonText: 'Remove', closeOnConfirm: false,
+           text: '<div class="ub-swal ub-center">The container and its Docker template will be removed.'
+               + (dir ? '<br><br><label><input type="checkbox" id="ub-deldata"> also remove the folder '
+                 + '<span class="ub-path">' + esc(dir) + '</span></label>' : '')
+               + '</div>' },
+      function (yes) {
+        if (!yes) return;
+        if (!$('#ub-deldata').is(':checked')) return removed({ action: 'remove', name: name, delete_data: '0' });
+        setTimeout(function () {
+          swal({ title: 'Delete ' + esc(name) + '\'s data for good?', type: 'error', html: true, showCancelButton: true,
+                 confirmButtonText: 'Delete everything', closeOnConfirm: false,
+                 text: '<div class="ub-swal ub-center"><span class="ub-path">' + esc(dir) + '</span> is deleted: its workspace with'
+                     + ' all projects, its home with Claude\'s login, memory and conversations, and its backups.'
+                     + ' This can\'t be undone.</div>' },
+            function (sure) { if (sure) removed({ action: 'remove', name: name, delete_data: '1' }); });
+        }, 150);
+      });
+  };
+
+  // ---------- host access, fetched per running sandbox ----------
+  function haRender(box, line, out) {
+    var name = box.data('name'), on = /host access: ON/.test(out), keyOk = box.data('key') == 1;
+    var enforced = !on && /prompts:\s+enforced/.test(out);
+    line.toggleClass('ub-ha-on', on);
+    line.find('.ub-ha-state').text(on ? 'ON' : 'off' + (enforced ? ' (prompts still on)' : ''));
+    line.find('input').remove();
+    var b = $('<input type="button" class="ub-right ub-btn">').val(on ? 'Switch off' : 'Switch on').insertAfter(line.find('.ub-ha-state'));
+    if (!on && !keyOk) b.prop('disabled', true).attr('title', 'Add the SSH key first');
+    b.on('click', function () {
+      b.prop('disabled', true); line.find('.ub-ha-state').text('switching…');
+      $.post(EXEC, { action: 'ha', name: name, ha: on ? 'off' : 'on', csrf_token: csrf_token }, null, 'json')
+        .done(function (r) { if (!r.ok) say('Host access', r.message, false); haStatus(box, line); })
+        .fail(function () { line.find('.ub-ha-state').text('error'); });
+    });
+  }
+  function haStatus(box, line) {
+    $.post(EXEC, { action: 'ha', name: box.data('name'), ha: 'status', csrf_token: csrf_token }, null, 'json')
+      .done(function (r) { haRender(box, line, r.message); })
+      .fail(function () { line.find('.ub-ha-state').text('unknown'); });
+  }
+  $('#unbox .ub-box').each(function () {
+    var line = $(this).find('.ub-ha');
+    if (line.length) haStatus($(this), line);
+  });
+})();
+</script>
