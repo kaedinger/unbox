@@ -366,6 +366,8 @@ $js = [
   <span class="ub-footer-sep">·</span>
   <a href="<?= UNBOX_REPO ?>" target="_blank" rel="noopener">GitHub / Issues</a>
   <span class="ub-footer-sep">·</span>
+  <a href="https://forums.unraid.net/topic/201489-plugin-unbox-a-sandboxed-claude-code-for-unraid/" target="_blank" rel="noopener">Support forum</a>
+  <span class="ub-footer-sep">·</span>
   <a href="https://github.com/sponsors/kaedinger" target="_blank" rel="noopener">Sponsor ♥ - THANK YOU</a>
   <span class="ub-footer-sep">·</span>
   <a href="https://www.paypal.com/donate/?hosted_button_id=D6BD4J5QKM79U" target="_blank" rel="noopener">Donate ♥ - THANK YOU</a>
