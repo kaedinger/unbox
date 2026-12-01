@@ -48,6 +48,10 @@ Unraid has to trust the sandbox's SSH key once: Unbox creates it and shows the l
 
 ![A sandbox's details](https://raw.githubusercontent.com/kaedinger/unbox/main/images/scr_details.png)
 
+![Inside a sandbox: LAN blocked, internet open, no root](https://raw.githubusercontent.com/kaedinger/unbox-sandbox/main/images/scr_terminal.png)
+
+![Claude Code in a sandbox, in bypass mode](https://raw.githubusercontent.com/kaedinger/unbox-sandbox/main/images/scr_claude.png)
+
 ### Installation
 
 **Not out yet:** Unbox isn't in Community Applications yet. This post will be updated once it is.
