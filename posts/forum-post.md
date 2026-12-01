@@ -44,11 +44,19 @@ Unraid has to trust the sandbox's SSH key once: Unbox creates it and shows the l
 
 ### Screenshots
 
+Sandboxes, adding a sandbox, settings:
+
 ![Unbox](https://raw.githubusercontent.com/kaedinger/unbox/main/images/scr_main.png)
+
+A sandbox's details: limits, LAN exceptions, autostart, last backup:
 
 ![A sandbox's details](https://raw.githubusercontent.com/kaedinger/unbox/main/images/scr_details.png)
 
+Inside a sandbox: the LAN is blocked, the internet is open, no root, no sudo:
+
 ![Inside a sandbox: LAN blocked, internet open, no root](https://raw.githubusercontent.com/kaedinger/unbox-sandbox/main/images/scr_terminal.png)
+
+Claude Code in a sandbox, in bypass mode, explaining its own rules:
 
 ![Claude Code in a sandbox, in bypass mode](https://raw.githubusercontent.com/kaedinger/unbox-sandbox/main/images/scr_claude.png)
 
