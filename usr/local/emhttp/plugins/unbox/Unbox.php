@@ -100,7 +100,8 @@ $js = [
   color: var(--input-border-color, #888); }
 #unbox .ub-conv-sel.busy { cursor: progress; opacity: .6; }
 #unbox .ub-conv-list { position: absolute; left: 0; right: 0; top: 100%; z-index: 100;
-  max-height: 60vh; overflow-y: auto; background-color: var(--mild-background-color, #333); color: var(--text-color, #ddd);
+  /* 5 entries, the rest scrolls: an entry is 1.5em + 1.5 × .9em of text, 12px padding, 1px border */
+  max-height: calc(5 * (2.85em + 13px)); overflow-y: auto; background-color: var(--mild-background-color, #333); color: var(--text-color, #ddd);
   border: 1px solid var(--input-border-color, #888); border-top: 0; box-shadow: 0 4px 12px rgba(0,0,0,.3); }
 #unbox .ub-conv-item { padding: 6px 10px; cursor: pointer; border-bottom: 1px solid rgba(128,128,128,.2); }
 #unbox .ub-conv-item:last-child { border-bottom: 0; }
