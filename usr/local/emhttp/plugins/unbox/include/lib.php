@@ -115,8 +115,10 @@ function unbox_continues($c) {
 
 // The Docker tab shows <name>-icon.png from its icon folders. Unraid makes it only for an
 // icon URL, not for Unbox's local icon, so a sandbox brought back on the Docker tab has none.
+// A copy that differs (an older Unbox icon) is replaced.
 function unbox_icon_restore($name) {
-    $missing = array_filter(UNBOX_ICON_DIRS, fn($d) => !is_file("$d/$name-icon.png"));
+    $want = md5_file(UNBOX_ICON);
+    $missing = array_filter(UNBOX_ICON_DIRS, fn($d) => @md5_file("$d/$name-icon.png") !== $want);
     if (!$missing || unbox_template_icon(UNBOX_TEMPLATES . "/my-$name.xml") !== UNBOX_ICON) return;
     foreach ($missing as $d) { @mkdir($d, 0755, true); @copy(UNBOX_ICON, "$d/$name-icon.png"); }
 }
