@@ -85,16 +85,19 @@ $js = [
 #unbox .ub-path { font-family: monospace; font-size: .9em; word-break: break-all; }
 /* conversation list: a tall dropdown, title bold, first prompt line below, time right */
 #unbox .ub-conv { position: relative; margin: 2px 0 6px; }
-#unbox .ub-conv-sel { border: 1px solid rgba(128,128,128,.5); border-radius: 4px; cursor: pointer; user-select: none;
-  padding: 6px 28px 6px 10px; position: relative; min-height: 2.6em; box-sizing: border-box; }
-#unbox .ub-conv-sel::after { content: '\25BE'; position: absolute; right: 10px; top: 50%; transform: translateY(-50%); opacity: .7; }
+/* colors as Unraid's own selects (theme variables) */
+#unbox .ub-conv-sel { border-bottom: 1px solid var(--input-border-color, #888); cursor: pointer; user-select: none;
+  padding: 6px 24px 6px 8px; position: relative; min-height: 2.6em; box-sizing: border-box; }
+#unbox .ub-conv-sel:focus { background-color: var(--focus-input-bg-color, transparent); outline: 0; }
+#unbox .ub-conv-sel::after { content: '\25BE'; position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+  color: var(--input-border-color, #888); }
 #unbox .ub-conv-sel.busy { cursor: progress; opacity: .6; }
-#unbox .ub-conv-list { position: absolute; left: 0; right: 0; top: 100%; z-index: 100; margin-top: 2px;
-  max-height: 60vh; overflow-y: auto; background: #fff; color: #111; border: 1px solid #ccc; border-radius: 4px;
-  box-shadow: 0 4px 12px rgba(0,0,0,.25); }
-#unbox .ub-conv-item { padding: 6px 10px; cursor: pointer; border-bottom: 1px solid #eee; }
+#unbox .ub-conv-list { position: absolute; left: 0; right: 0; top: 100%; z-index: 100;
+  max-height: 60vh; overflow-y: auto; background-color: var(--mild-background-color, #333); color: var(--text-color, #ddd);
+  border: 1px solid var(--input-border-color, #888); border-top: 0; box-shadow: 0 4px 12px rgba(0,0,0,.3); }
+#unbox .ub-conv-item { padding: 6px 10px; cursor: pointer; border-bottom: 1px solid rgba(128,128,128,.2); }
 #unbox .ub-conv-item:last-child { border-bottom: 0; }
-#unbox .ub-conv-item:hover, #unbox .ub-conv-item.cur { background: #f0f0f0; }
+#unbox .ub-conv-item:hover { background-color: var(--hover-table-row-background-color, rgba(128,128,128,.15)); }
 #unbox .ub-conv-item.cur { border-left: 3px solid #e68a00; padding-left: 7px; }
 #unbox .ub-conv-top { display: flex; gap: 10px; align-items: baseline; }
 #unbox .ub-conv-top b { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -377,7 +380,7 @@ $js = [
       <div class="ub-line ub-gap2"><input type="button" class="ub-btn" id="ub-setup" value="Create share" onclick="ubSetup()"></div>
     </div>
   </dd>
-  <dt class="ub-has-help" onclick="ubHelp(this)">Conversations</dt>
+  <dt class="ub-has-help" onclick="ubHelp(this)">Conversation switch</dt>
   <dd>
     <div class="ub-line"><span class="ub-switch"><input type="checkbox" id="ub-convs" <?= $convOn ? 'checked' : '' ?>></span></div>
     <div class="ub-help">A list per sandbox to switch Claude's conversation. Choosing one restarts Claude in it, so
@@ -904,9 +907,10 @@ $js = [
       : d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + hm;
   }
   function convItem(c) {
-    var title = c.title || c.first || 'New conversation', first = c.title ? c.first : '';
-    return '<div class="ub-conv-top"><b>' + esc(title) + '</b><span class="ub-conv-time">' + esc(convTime(c.time)) + '</span></div>'
-         + (first ? '<div class="ub-conv-first">' + esc(first) + '</div>' : '');
+    // no title yet (Claude names a conversation after a while; /rename does it at once)
+    var title = c.title ? esc(c.title) : '<span class="ub-muted">' + (c.first ? 'No title' : 'New conversation') + '</span>';
+    return '<div class="ub-conv-top"><b>' + title + '</b><span class="ub-conv-time">' + esc(convTime(c.time)) + '</span></div>'
+         + (c.first ? '<div class="ub-conv-first">' + esc(c.first) + '</div>' : '');
   }
   function convRender(el, r) {
     el = $(el);
@@ -919,7 +923,7 @@ $js = [
     var sel = $('<div class="ub-conv-sel" tabindex="0">').html(cur ? convItem(cur) : '<span class="ub-muted">Choose a conversation</span>');
     var list = $('<div class="ub-conv-list" hidden>');
     $.each(r.list, function (_, c) {
-      $('<div class="ub-conv-item">').toggleClass('cur', c.current).html(convItem(c)).attr('title', c.title ? c.first : '')
+      $('<div class="ub-conv-item">').toggleClass('cur', c.current).html(convItem(c)).attr('title', c.first)
         .on('click', function (e) { e.stopPropagation(); list.prop('hidden', true); if (!c.current) convSwitch(el, c, r.busy); })
         .appendTo(list);
     });
@@ -958,5 +962,12 @@ $js = [
   $(document).on('click', function () { $('#unbox .ub-conv-list').prop('hidden', true); });
   $(document).on('keydown', function (e) { if (e.key === 'Escape') $('#unbox .ub-conv-list').prop('hidden', true); });
   $('#unbox .ub-conv').each(function () { convLoad(this); });
+  // follows switches made elsewhere (/clear, /resume, a restart); not while open or switching
+  if ($('#unbox .ub-conv').length) setInterval(function () {
+    if (document.hidden) return;
+    $('#unbox .ub-conv').each(function () {
+      if ($(this).find('.ub-conv-list').prop('hidden') !== false && !$(this).find('.ub-conv-sel.busy').length) convLoad(this);
+    });
+  }, 15000);
 })();
 </script>
