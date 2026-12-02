@@ -1,3 +1,4 @@
 IMAGE="ghcr.io/kaedinger/unbox-sandbox:latest"
 SHARE=""
 CONVERSATIONS="1"
+CONV_LINE="last"

@@ -38,6 +38,13 @@ case 'convs_on':
     $res = [true, ''];
     break;
 
+case 'convs_line':
+    $cfg = unbox_cfg();
+    $cfg['CONV_LINE'] = in_array($_POST['line'] ?? '', ['last', 'first', 'reply'], true) ? $_POST['line'] : 'last';
+    unbox_save_cfg($cfg);
+    $res = [true, ''];
+    break;
+
 case 'rekey':
     $res = unbox_rekey($name);
     break;

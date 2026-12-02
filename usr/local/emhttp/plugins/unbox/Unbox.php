@@ -8,6 +8,7 @@ $cfg    = unbox_cfg();
 $img    = unbox_image_info();
 $share  = $cfg['SHARE'] ?? '';
 $convOn = ($cfg['CONVERSATIONS'] ?? '1') === '1';
+$convLine = in_array($cfg['CONV_LINE'] ?? '', ['last', 'first', 'reply'], true) ? $cfg['CONV_LINE'] : 'last';
 $ready  = $share !== '' && is_dir("/mnt/user/$share");
 $shares = unbox_shares();
 $pools  = unbox_pools();
@@ -48,6 +49,7 @@ $js = [
     'taken'     => unbox_taken_names(),
     'ready'     => $ready,
     'image'     => $img['present'],
+    'convLine'  => $convLine,
 ];
 ?>
 <style>
@@ -385,6 +387,13 @@ $js = [
     <div class="ub-line"><span class="ub-switch"><input type="checkbox" id="ub-convs" <?= $convOn ? 'checked' : '' ?>></span></div>
     <div class="ub-help">A list per sandbox to switch Claude's conversation. Choosing one restarts Claude in it, so
       Remote Control follows; whatever Claude is doing stops. Needs an up-to-date sandbox image.</div>
+    <?php if ($convOn): ?>
+    <div class="ub-line"><span>Line under the title:</span>
+      <select id="ub-conv-line" style="flex:0 0 auto; width:auto; min-width:12em">
+        <?php foreach (['last' => 'Last prompt', 'first' => 'First prompt', 'reply' => 'Claude\'s last reply'] as $v => $l)
+          echo '<option value="' . $v . '"' . ($v === $convLine ? ' selected' : '') . '>' . $l . '</option>'; ?>
+      </select></div>
+    <?php endif; ?>
   </dd>
 </dl>
 </div>
@@ -899,6 +908,11 @@ $js = [
   $('#ub-convs').on('change', function () {
     $.post(EXEC, { action: 'convs_on', on: this.checked ? '1' : '0', csrf_token: csrf_token }, null, 'json').always(reload);
   });
+  $('#ub-conv-line').on('change', function () {
+    UB.convLine = this.value;
+    $.post(EXEC, { action: 'convs_line', line: this.value, csrf_token: csrf_token }, null, 'json');
+    $('#unbox .ub-conv').each(function () { convLoad(this); });
+  });
 
   function convTime(t) {
     var d = new Date(t * 1000), now = new Date(), p = function (n) { return (n < 10 ? '0' : '') + n; };
@@ -909,8 +923,9 @@ $js = [
   function convItem(c) {
     // no title yet (Claude names a conversation after a while; /rename does it at once)
     var title = c.title ? esc(c.title) : '<span class="ub-muted">' + (c.first ? 'No title' : 'New conversation') + '</span>';
+    var line = c[UB.convLine] || '';
     return '<div class="ub-conv-top"><b>' + title + '</b><span class="ub-conv-time">' + esc(convTime(c.time)) + '</span></div>'
-         + (c.first ? '<div class="ub-conv-first">' + esc(c.first) + '</div>' : '');
+         + (line ? '<div class="ub-conv-first">' + esc(line) + '</div>' : '');
   }
   function convRender(el, r) {
     el = $(el);
@@ -923,7 +938,7 @@ $js = [
     var sel = $('<div class="ub-conv-sel" tabindex="0">').html(cur ? convItem(cur) : '<span class="ub-muted">Choose a conversation</span>');
     var list = $('<div class="ub-conv-list" hidden>');
     $.each(r.list, function (_, c) {
-      $('<div class="ub-conv-item">').toggleClass('cur', c.current).html(convItem(c)).attr('title', c.first)
+      $('<div class="ub-conv-item">').toggleClass('cur', c.current).html(convItem(c)).attr('title', c[UB.convLine] || '')
         .on('click', function (e) { e.stopPropagation(); list.prop('hidden', true); if (!c.current) convSwitch(el, c, r.busy); })
         .appendTo(list);
     });

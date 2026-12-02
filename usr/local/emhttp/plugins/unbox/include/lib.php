@@ -880,12 +880,32 @@ function unbox_conv_dir($home) {
     return $d;
 }
 
-// Title (/rename's, else Claude's own) and the first line of the first prompt of one
-// conversation file. Large files: only lines that can hold them are decoded.
+// The text of a message's content (a string, or the first text part), trimmed.
+function unbox_conv_text($m) {
+    if (is_array($m)) {
+        $t = '';
+        foreach ($m as $p) if (($p['type'] ?? '') === 'text') { $t = (string)($p['text'] ?? ''); break; }
+        $m = $t;
+    }
+    return trim((string)$m);
+}
+
+// Its first non-empty line, without Markdown heading/emphasis/list marks.
+function unbox_conv_line($t) {
+    foreach (explode("\n", $t) as $l) {
+        $l = trim(ltrim(trim($l), '#>*-_ '));
+        if ($l !== '') return mb_substr($l, 0, 300);
+    }
+    return '';
+}
+
+// One conversation file: title (/rename's, else Claude's own), the first line of the
+// first and of the last prompt, and of Claude's last reply. Large files: only lines
+// that can hold these are decoded.
 function unbox_conv_read($f) {
-    $title = $ai = $first = '';
+    $title = $ai = $first = $last = $reply = '';
     $h = @fopen($f, 'r');
-    if (!$h) return ['title' => '', 'first' => ''];
+    if (!$h) return ['title' => '', 'first' => '', 'last' => '', 'reply' => ''];
     while (($l = fgets($h)) !== false) {
         if (strpos($l, '"type":"custom-title"') !== false) {
             $j = json_decode($l, true);
@@ -893,22 +913,25 @@ function unbox_conv_read($f) {
         } elseif (strpos($l, '"type":"ai-title"') !== false) {
             $j = json_decode($l, true);
             if (($j['type'] ?? '') === 'ai-title') $ai = (string)($j['aiTitle'] ?? $ai);
-        } elseif ($first === '' && strpos($l, '"type":"user"') !== false) {
+        } elseif (strpos($l, '"type":"user"') !== false) {
             $j = json_decode($l, true);
-            if (($j['type'] ?? '') !== 'user' || !empty($j['isMeta']) || !empty($j['isSidechain'])) continue;
-            $m = $j['message']['content'] ?? '';
-            if (is_array($m)) {
-                $t = '';
-                foreach ($m as $p) if (($p['type'] ?? '') === 'text') { $t = (string)($p['text'] ?? ''); break; }
-                $m = $t;
-            }
-            // commands (/clear ...) and their output are tagged; a prompt isn't
-            $m = trim((string)$m);
-            if ($m !== '' && $m[0] !== '<') $first = mb_substr(strtok($m, "\n"), 0, 300);
+            // not prompts: meta entries, subagents, /compact's summary
+            if (($j['type'] ?? '') !== 'user' || !empty($j['isMeta']) || !empty($j['isSidechain'])
+                || !empty($j['isCompactSummary']) || !empty($j['isVisibleInTranscriptOnly'])) continue;
+            // commands (/compact, /clear ...) and their output are tagged; a prompt isn't
+            $m = unbox_conv_text($j['message']['content'] ?? '');
+            if ($m === '' || $m[0] === '<') continue;
+            $last = unbox_conv_line($m);
+            if ($first === '') $first = $last;
+        } elseif (strpos($l, '"type":"assistant"') !== false) {
+            $j = json_decode($l, true);
+            if (($j['type'] ?? '') !== 'assistant' || !empty($j['isSidechain'])) continue;
+            // tool calls carry no text
+            if (($t = unbox_conv_line(unbox_conv_text($j['message']['content'] ?? ''))) !== '') $reply = $t;
         }
     }
     fclose($h);
-    return ['title' => mb_substr(trim($title !== '' ? $title : $ai), 0, 200), 'first' => $first];
+    return ['title' => mb_substr(trim($title !== '' ? $title : $ai), 0, 200), 'first' => $first, 'last' => $last, 'reply' => $reply];
 }
 
 // Whether the sandbox's image can switch (its start.sh knows ~/.switch-to).
@@ -927,7 +950,7 @@ function unbox_conv_current($c) {
 }
 
 // The newest conversations (UNBOX_CONV_MAX, the current one always included; empty
-// ones left out): id, title, first prompt line, last change (unix time), current.
+// ones left out): id, title, lines (see unbox_conv_read), last change (unix time), current.
 function unbox_conversations($name) {
     $c = unbox_inspect($name);
     if (!$c || !unbox_is_sandbox($c) || empty($c['State']['Running'])) return [false, "$name is not running."];
@@ -947,10 +970,12 @@ function unbox_conversations($name) {
         if (count($list) >= UNBOX_CONV_MAX && $id !== $cur) continue;
         $size = filesize($f);
         $e = $cache[$id] ?? null;
-        if (!$e || $e['mtime'] !== $mtime || $e['size'] !== $size) $e = ['mtime' => $mtime, 'size' => $size] + unbox_conv_read($f);
+        if (!$e || $e['mtime'] !== $mtime || $e['size'] !== $size || !isset($e['reply']))
+            $e = ['mtime' => $mtime, 'size' => $size] + unbox_conv_read($f);
         $keep[$id] = $e;
         if ($e['first'] === '' && $e['title'] === '' && $id !== $cur) continue;
-        $list[] = ['id' => $id, 'title' => $e['title'], 'first' => $e['first'], 'time' => $mtime, 'current' => $id === $cur];
+        $list[] = ['id' => $id, 'title' => $e['title'], 'first' => $e['first'], 'last' => $e['last'], 'reply' => $e['reply'],
+                   'time' => $mtime, 'current' => $id === $cur];
     }
     @file_put_contents($cfile, json_encode($keep));
     $s = unbox_claude_session($c);
