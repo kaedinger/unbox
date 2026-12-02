@@ -101,7 +101,9 @@ $js = [
 #unbox .ub-conv-item:last-child { border-bottom: 0; }
 #unbox .ub-conv-item:hover { background-color: var(--hover-table-row-background-color, rgba(128,128,128,.15)); }
 #unbox .ub-conv-item.cur { border-left: 3px solid #e68a00; padding-left: 7px; }
-#unbox .ub-conv-top { display: flex; gap: 10px; align-items: baseline; }
+/* fixed line heights: a glyph from a fallback font (emoji, ...) must not change the box's height */
+#unbox .ub-conv-top { display: flex; gap: 10px; align-items: baseline; height: 1.5em; line-height: 1.5em; overflow: hidden; }
+#unbox .ub-conv-first { height: 1.5em; line-height: 1.5em; }
 #unbox .ub-conv-top b { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #unbox .ub-conv-time { flex: 0 0 auto; font-size: .85em; opacity: .7; white-space: nowrap; }
 #unbox .ub-conv-first { font-size: .9em; opacity: .75; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -925,7 +927,7 @@ $js = [
     var title = c.title ? esc(c.title) : '<span class="ub-muted">' + (c.first ? 'No title' : 'New conversation') + '</span>';
     var line = c[UB.convLine] || '';
     return '<div class="ub-conv-top"><b>' + title + '</b><span class="ub-conv-time">' + esc(convTime(c.time)) + '</span></div>'
-         + (line ? '<div class="ub-conv-first">' + esc(line) + '</div>' : '');
+         + '<div class="ub-conv-first">' + esc(line) + '</div>';
   }
   function convRender(el, r) {
     el = $(el);
