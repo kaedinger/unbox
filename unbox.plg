@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
   <!ENTITY name       "unbox">
   <!ENTITY author     "kaedinger">
-  <!ENTITY version   "2026.12.02.43717-beta">
+  <!ENTITY version   "2026.12.02.45967-beta">
   <!ENTITY launch     "Utilities/Unbox">
   <!ENTITY releaseURL "https://github.com/kaedinger/unbox/releases/latest/download">
   <!ENTITY pluginURL  "&releaseURL;/unbox.plg">
@@ -20,6 +20,9 @@
 >
 
 <CHANGES>
+### 2026.12.02.45967-beta
+- feat: Update all (Settings): updates every sandbox that has a newer image, in Unraid's Docker dialog, also those the Docker tab shows as up to date
+
 ### 2026.12.02.43717-beta
 - feat: Conversation switch: a list per sandbox above the Open buttons; choosing a conversation restarts Claude in it, so Remote Control follows (needs sandbox image 2026.12.02.43096)
 
