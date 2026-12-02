@@ -185,27 +185,33 @@ function unbox_image_ref($image) {
     return preg_match('/:[^\/:\s]+$/', $image) || strpos($image, '@') !== false ? $image : "$image:latest";
 }
 
-// The local image id an image reference points to now, '' if not there (cached per request).
-function unbox_image_id($ref) {
-    static $ids = [];
-    if (!isset($ids[$ref])) {
-        [$rc, $out] = unbox_sh('docker image inspect -f "{{.Id}}" ' . escapeshellarg($ref));
-        $ids[$ref] = $rc === 0 ? trim($out) : '';
+// The local image an image reference points to now: its id ('' if not there) and its
+// registry digests (cached per request).
+function unbox_image_local($ref) {
+    static $img = [];
+    if (!isset($img[$ref])) {
+        [$rc, $out] = unbox_sh('docker image inspect -f "{{.Id}} {{json .RepoDigests}}" ' . escapeshellarg($ref));
+        [$id, $dig] = $rc === 0 ? explode(' ', trim($out), 2) + [1 => '[]'] : ['', '[]'];
+        $img[$ref] = ['id' => $id, 'digests' => array_map(fn($d) => substr($d, strpos($d, '@') + 1),
+                                                          json_decode($dig, true) ?: [])];
     }
-    return $ids[$ref];
+    return $img[$ref];
 }
 
-// A newer image for this sandbox: Unraid's update check found one in the registry, or a
-// newer one is already here. Unraid keeps its status per image, not per container, so a
-// sandbox still running the old image looks up to date once its image was pulled for
-// another sandbox (Docker tab update, Add): then the image name points elsewhere.
+// A newer image for this sandbox: one in the registry that isn't here yet (Unraid's update
+// check), or a newer one already here. Unraid keeps its status per image, not per
+// container, so a sandbox still running the old image looks up to date once its image was
+// pulled for another sandbox (Docker tab update, Add): then the image name points
+// elsewhere. Unraid's status can also be stale (an image pulled outside Unraid): its
+// remote digest is already here then.
 function unbox_needs_update($c) {
     static $status = null;
     $status ??= json_decode((string)@file_get_contents(UNBOX_UPDATE_STATUS), true) ?: [];
     $ref = unbox_image_ref($c['Config']['Image'] ?? '');
-    if (($status[$ref]['status'] ?? '') === 'false') return true;
-    $id = unbox_image_id($ref);
-    return $id !== '' && $id !== ($c['Image'] ?? '');
+    $img = unbox_image_local($ref);
+    $st = $status[$ref] ?? [];
+    if (($st['status'] ?? '') === 'false' && !in_array($st['remote'] ?? '', $img['digests'], true)) return true;
+    return $img['id'] !== '' && $img['id'] !== ($c['Image'] ?? '');
 }
 
 // Recreates a sandbox from its Docker template (the image name now points to the new
