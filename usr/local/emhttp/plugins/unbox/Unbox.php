@@ -389,14 +389,18 @@ $js = [
     <div class="ub-line"><span class="ub-switch"><input type="checkbox" id="ub-convs" <?= $convOn ? 'checked' : '' ?>></span></div>
     <div class="ub-help">A list per sandbox to switch Claude's conversation. Choosing one restarts Claude in it, so
       Remote Control follows; whatever Claude is doing stops. Needs an up-to-date sandbox image.</div>
-    <?php if ($convOn): ?>
-    <div class="ub-line"><span>Line under the title:</span>
-      <select id="ub-conv-line" style="flex:0 0 auto; width:auto; min-width:12em">
+  </dd>
+  <?php if ($convOn): ?>
+  <dt class="ub-has-help" onclick="ubHelp(this)">Conversation hint</dt>
+  <dd>
+    <div class="ub-line">
+      <select id="ub-conv-line">
         <?php foreach (['last' => 'Last prompt', 'first' => 'First prompt', 'reply' => 'Claude\'s last reply'] as $v => $l)
           echo '<option value="' . $v . '"' . ($v === $convLine ? ' selected' : '') . '>' . $l . '</option>'; ?>
       </select></div>
-    <?php endif; ?>
+    <div class="ub-help">The line under each conversation's title. Commands like <code>/compact</code> don't count as prompts.</div>
   </dd>
+  <?php endif; ?>
 </dl>
 </div>
 
