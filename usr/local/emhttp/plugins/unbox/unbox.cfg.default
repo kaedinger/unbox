@@ -1,2 +1,3 @@
 IMAGE="ghcr.io/kaedinger/unbox-sandbox:latest"
 SHARE=""
+CONVERSATIONS="1"

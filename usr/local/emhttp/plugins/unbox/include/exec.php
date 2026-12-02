@@ -31,6 +31,13 @@ case 'setup':
     unbox_save_cfg($cfg);
     break;
 
+case 'convs_on':
+    $cfg = unbox_cfg();
+    $cfg['CONVERSATIONS'] = ($_POST['on'] ?? '') === '1' ? '1' : '0';
+    unbox_save_cfg($cfg);
+    $res = [true, ''];
+    break;
+
 case 'rekey':
     $res = unbox_rekey($name);
     break;
@@ -80,6 +87,15 @@ case 'stop':
 
 case 'autostart':
     $res = unbox_set_autostart($name, ($_POST['on'] ?? '') === '1');
+    break;
+
+case 'convs':
+    [$ok, $r] = unbox_conversations($name);
+    echo json_encode($ok ? ['ok' => true] + $r : ['ok' => false, 'message' => $r]);
+    exit;
+
+case 'switch':
+    $res = unbox_switch_conv($name, $_POST['id'] ?? '');
     break;
 
 case 'ha':

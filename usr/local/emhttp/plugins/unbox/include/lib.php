@@ -786,8 +786,19 @@ function unbox_finish($name) {
 //   'norc'    running for 30 s or more without Remote Control
 //   ''        fine, or not known (not started yet, no file, a Claude Code without them)
 function unbox_claude_state($c) {
+    $best = unbox_claude_session($c);
+    if (!$best) return '';
+    // a dialog can be open while Remote Control is already connected again
+    if (!empty($best['waitingFor'])) return 'prompt';
+    if (!empty($best['bridgeSessionId'])) return '';
+    return time() * 1000 - $best['startedAt'] >= 30000 ? 'norc' : '';
+}
+
+// The running Claude's status file: the newest interactive one started since $since (ms;
+// default: the container's start). Stale files of killed processes are older.
+function unbox_claude_session($c, $since = null) {
     $home = unbox_mount($c, '/home/claude');
-    $since = (strtotime($c['State']['StartedAt'] ?? '') ?: 0) * 1000;
+    $since ??= (strtotime($c['State']['StartedAt'] ?? '') ?: 0) * 1000;
     $best = null;
     foreach ($home !== '' ? (glob("$home/.claude/sessions/*.json") ?: []) : [] as $f) {
         if (!is_file($f) || is_link($f) || filesize($f) > 65536) continue;
@@ -795,11 +806,7 @@ function unbox_claude_state($c) {
         if (!is_array($j) || ($j['kind'] ?? '') !== 'interactive' || ($j['startedAt'] ?? 0) < $since) continue;
         if (!$best || $j['startedAt'] > $best['startedAt']) $best = $j;
     }
-    if (!$best) return '';
-    // a dialog can be open while Remote Control is already connected again
-    if (!empty($best['waitingFor'])) return 'prompt';
-    if (!empty($best['bridgeSessionId'])) return '';
-    return time() * 1000 - $best['startedAt'] >= 30000 ? 'norc' : '';
+    return $best;
 }
 
 // Types /remote-control into Claude's terminal, if Claude sits at an empty input line,
@@ -854,4 +861,127 @@ function unbox_session_url($name) {
     [, $out] = unbox_sh('docker exec -u claude ' . escapeshellarg($name) . ' tmux capture-pane -p -J -S -5000 -t main');
     preg_match_all('#https://claude\.ai/code/session_[A-Za-z0-9_-]+#', $out, $m);
     return $m[0] ? [true, end($m[0])] : [false, ''];
+}
+
+// ---------- conversations ----------
+// Switching restarts Claude in the chosen conversation (claude --resume <id>), never
+// /resume: a /resume'd conversation keeps the old Remote Control session (Claude Code
+// bug). The image's autostart loop does the restart (~/.switch-to, start.sh).
+
+const UNBOX_CONV_CACHE = '/var/run/unbox/conv';
+const UNBOX_CONV_MAX   = 30;
+const UNBOX_UUID       = '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/';
+
+// The sandbox's conversation folder, read from the host side; '' if not there or a link.
+function unbox_conv_dir($home) {
+    if ($home === '') return '';
+    $d = "$home/.claude/projects/-workspace";
+    foreach (["$home/.claude", "$home/.claude/projects", $d] as $p) if (!is_dir($p) || is_link($p)) return '';
+    return $d;
+}
+
+// Title (/rename's, else Claude's own) and the first line of the first prompt of one
+// conversation file. Large files: only lines that can hold them are decoded.
+function unbox_conv_read($f) {
+    $title = $ai = $first = '';
+    $h = @fopen($f, 'r');
+    if (!$h) return ['title' => '', 'first' => ''];
+    while (($l = fgets($h)) !== false) {
+        if (strpos($l, '"type":"custom-title"') !== false) {
+            $j = json_decode($l, true);
+            if (($j['type'] ?? '') === 'custom-title') $title = (string)($j['customTitle'] ?? $title);
+        } elseif (strpos($l, '"type":"ai-title"') !== false) {
+            $j = json_decode($l, true);
+            if (($j['type'] ?? '') === 'ai-title') $ai = (string)($j['aiTitle'] ?? $ai);
+        } elseif ($first === '' && strpos($l, '"type":"user"') !== false) {
+            $j = json_decode($l, true);
+            if (($j['type'] ?? '') !== 'user' || !empty($j['isMeta']) || !empty($j['isSidechain'])) continue;
+            $m = $j['message']['content'] ?? '';
+            if (is_array($m)) {
+                $t = '';
+                foreach ($m as $p) if (($p['type'] ?? '') === 'text') { $t = (string)($p['text'] ?? ''); break; }
+                $m = $t;
+            }
+            // commands (/clear ...) and their output are tagged; a prompt isn't
+            $m = trim((string)$m);
+            if ($m !== '' && $m[0] !== '<') $first = mb_substr(strtok($m, "\n"), 0, 300);
+        }
+    }
+    fclose($h);
+    return ['title' => mb_substr(trim($title !== '' ? $title : $ai), 0, 200), 'first' => $first];
+}
+
+// Whether the sandbox's image can switch (its start.sh knows ~/.switch-to).
+function unbox_conv_supported($name) {
+    [$rc] = unbox_sh('docker exec -u claude ' . escapeshellarg($name) . ' grep -q switch-to /usr/local/bin/start.sh');
+    return $rc === 0;
+}
+
+// The conversation Claude is in: the running Claude's, else the one it was in last.
+function unbox_conv_current($c) {
+    $s = unbox_claude_session($c);
+    if ($s && preg_match(UNBOX_UUID, $s['sessionId'] ?? '')) return $s['sessionId'];
+    $f = unbox_mount($c, '/home/claude') . '/.last-session';
+    $id = is_file($f) && !is_link($f) && filesize($f) < 128 ? trim((string)@file_get_contents($f)) : '';
+    return preg_match(UNBOX_UUID, $id) ? $id : '';
+}
+
+// The newest conversations (UNBOX_CONV_MAX, the current one always included; empty
+// ones left out): id, title, first prompt line, last change (unix time), current.
+function unbox_conversations($name) {
+    $c = unbox_inspect($name);
+    if (!$c || !unbox_is_sandbox($c) || empty($c['State']['Running'])) return [false, "$name is not running."];
+    if (!unbox_conv_supported($name)) return [true, ['supported' => false]];
+    $dir = unbox_conv_dir(unbox_mount($c, '/home/claude'));
+    $cur = unbox_conv_current($c);
+    $files = [];
+    foreach ($dir !== '' ? (glob("$dir/*.jsonl") ?: []) : [] as $f)
+        if (preg_match(UNBOX_UUID, basename($f, '.jsonl')) && is_file($f) && !is_link($f)) $files[$f] = filemtime($f);
+    arsort($files);
+    @mkdir(UNBOX_CONV_CACHE, 0700, true);
+    $cfile = UNBOX_CONV_CACHE . "/$name.json";
+    $cache = json_decode((string)@file_get_contents($cfile), true) ?: [];
+    $keep = []; $list = [];
+    foreach ($files as $f => $mtime) {
+        $id = basename($f, '.jsonl');
+        if (count($list) >= UNBOX_CONV_MAX && $id !== $cur) continue;
+        $size = filesize($f);
+        $e = $cache[$id] ?? null;
+        if (!$e || $e['mtime'] !== $mtime || $e['size'] !== $size) $e = ['mtime' => $mtime, 'size' => $size] + unbox_conv_read($f);
+        $keep[$id] = $e;
+        if ($e['first'] === '' && $e['title'] === '' && $id !== $cur) continue;
+        $list[] = ['id' => $id, 'title' => $e['title'], 'first' => $e['first'], 'time' => $mtime, 'current' => $id === $cur];
+    }
+    @file_put_contents($cfile, json_encode($keep));
+    $s = unbox_claude_session($c);
+    return [true, ['supported' => true, 'busy' => $s && ($s['status'] ?? 'idle') !== 'idle', 'list' => $list]];
+}
+
+// Restarts Claude in conversation $id: ~/.switch-to names it, then the autostart
+// loop's child is stopped (Claude, or the sleep before restarting it after a crash);
+// the loop starts Claude again at once. Done when Claude runs in $id with Remote Control.
+function unbox_switch_conv($name, $id) {
+    if (!is_string($id) || !preg_match(UNBOX_UUID, $id)) return [false, 'Unknown conversation.'];
+    $c = unbox_inspect($name);
+    if (!$c || !unbox_is_sandbox($c) || empty($c['State']['Running'])) return [false, "$name is not running."];
+    $dir = unbox_conv_dir(unbox_mount($c, '/home/claude'));
+    if ($dir === '' || !is_file("$dir/$id.jsonl")) return [false, 'This conversation no longer exists.'];
+    if (!unbox_conv_supported($name)) return [false, "$name's image can't switch conversations yet. Update it on the Docker tab."];
+    $s = unbox_claude_session($c);
+    if ($s && ($s['sessionId'] ?? '') === $id && !empty($s['bridgeSessionId'])) return [true, 'Claude is already in this conversation.'];
+    $t = (int)(microtime(true) * 1000);
+    // as the sandbox user, inside the sandbox: its home is written from there only
+    $sh = 'printf "%s\n" "$1" > ~/.switch-to && loop=$(pgrep -of "^bash -c keep=") && pkill -TERM -P "$loop"'
+        . ' || { rm -f ~/.switch-to; exit 1; }';
+    [$rc] = unbox_sh('docker exec -u claude ' . escapeshellarg($name) . ' sh -c ' . escapeshellarg($sh) . ' _ ' . escapeshellarg($id));
+    if ($rc !== 0) return [false, "Claude isn't running in $name right now, so there's nothing to switch. Open the terminal to see why."];
+    for ($i = 0; $i < 60; $i++) {
+        usleep(500000);
+        $s = unbox_claude_session(unbox_inspect($name) ?: $c, $t);
+        if (!$s) continue;
+        if (($s['sessionId'] ?? '') !== $id) return [false, 'Claude started in another conversation. Open the terminal to see why.'];
+        if (!empty($s['bridgeSessionId'])) return [true, 'Switched.'];
+    }
+    return [false, $s ? 'Claude is in the conversation, but Remote Control did not connect within 30 s.'
+                      : 'Claude did not start again within 30 s. Open the terminal to see why.'];
 }
