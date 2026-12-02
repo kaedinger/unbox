@@ -13,6 +13,7 @@ $ready  = $share !== '' && is_dir("/mnt/user/$share");
 $shares = unbox_shares();
 $pools  = unbox_pools();
 $boxes  = unbox_sandboxes();
+$outdated = array_column(array_filter($boxes, fn($b) => $b['update']), 'name');
 $hi     = unbox_host_info();
 // Shares to switch to: empty or holding only sandboxes (share => number of sandboxes).
 $usable = array_filter(unbox_usable_shares(), fn($s) => $s !== $share, ARRAY_FILTER_USE_KEY);
@@ -50,6 +51,7 @@ $js = [
     'ready'     => $ready,
     'image'     => $img['present'],
     'convLine'  => $convLine,
+    'outdated'  => array_values($outdated),
 ];
 ?>
 <style>
@@ -355,8 +357,19 @@ $js = [
       <input type="button" class="ub-right ub-btn" value="Download" onclick="ubPull()">
       <?php endif; ?>
     </div>
-    <div class="ub-help"><span class="ub-path"><?= $h($img['image']) ?></span>, the image new sandboxes are made from. Adding a sandbox downloads it if needed. Updates: Docker tab.</div>
+    <div class="ub-help"><span class="ub-path"><?= $h($img['image']) ?></span>, the image new sandboxes are made from. Adding a sandbox downloads it if needed. Sandboxes with a newer image show up under Updates.</div>
   </dd>
+  <?php if ($outdated): ?>
+  <dt class="ub-has-help" onclick="ubHelp(this)">Updates</dt>
+  <dd>
+    <div class="ub-line">
+      <span class="ub-warn"><?= $h(implode(', ', $outdated)) ?></span>
+      <input type="button" class="ub-right ub-btn" value="Update all" onclick="ubUpdateAll()">
+    </div>
+    <div class="ub-help">A newer sandbox image is available for these sandboxes. Update all downloads it and recreates
+      them with the same folders and settings, in Unraid's Docker dialog.</div>
+  </dd>
+  <?php endif; ?>
   <dt class="ub-has-help" onclick="ubHelp(this)">Share</dt>
   <dd>
     <?php if ($ready): ?>
@@ -533,7 +546,7 @@ $js = [
     setSec(sec, open);
     store('unbox.sec.' + sec, open ? '1' : '0');
   });
-  if (!UB.ready || !UB.image) setSec('settings', true);
+  if (!UB.ready || !UB.image || UB.outdated.length) setSec('settings', true);
   if (!Object.keys(UB.boxes).length) setSec('add', true);
 
   window.ubHelp = function (el) {
@@ -650,6 +663,20 @@ $js = [
   };
   window.ubPull = function () { openDocker('unbox_pull', 'Download the sandbox image', 'unbox', 'ubPullDone'); };
   window.ubPullDone = reload;
+
+  // Update all: scripts/unbox_update finds the sandboxes itself; this only asks first.
+  window.ubUpdateAll = function () {
+    var n = UB.outdated.length, names = UB.outdated.map(esc).join(', ');
+    swal({ title: 'Update ' + (n === 1 ? names : n + ' sandboxes') + '?', type: 'warning', html: true, showCancelButton: true,
+           confirmButtonText: 'Update', closeOnConfirm: true,
+           text: '<div class="ub-swal ub-center">' + (n === 1 ? 'It is' : names + ' are') + ' recreated with the new image and the'
+               + ' same folders: Claude restarts (and continues its conversation where that\'s set), everything running in'
+               + ' the sandbox ends, and host access goes back to off.</div>' },
+      function (yes) {
+        if (yes) setTimeout(function () { openDocker('unbox_update', 'Update sandboxes', 'unbox', 'ubUpdateDone'); }, 300);
+      });
+  };
+  window.ubUpdateDone = reload;
 
   window.ubCancel = function () {
     EDIT = null;
@@ -939,7 +966,7 @@ $js = [
   function convRender(el, r) {
     el = $(el);
     if (!r.ok || !r.supported) {
-      el.html(r.ok ? '<div class="ub-line ub-muted">Conversation switching needs an up-to-date sandbox image (Docker tab).</div>' : '')
+      el.html(r.ok ? '<div class="ub-line ub-muted">Conversation switching needs an up-to-date sandbox image.</div>' : '')
         .prop('hidden', !r.ok);
       return;
     }

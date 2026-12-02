@@ -169,10 +169,78 @@ function unbox_sandboxes() {
             'needs_restart' => $auto && $running && $started && filemtime("$home/.autostart") > $started,
             'key'       => unbox_key_state($home),
             'claude'    => $auto && $running ? unbox_claude_state($c) : '',
+            'update'    => unbox_needs_update($c),
         ];
     }
     usort($list, fn($a, $b) => strcasecmp($a['name'], $b['name']));
     return $list;
+}
+
+// ---------- image updates ----------
+
+const UNBOX_UPDATE_STATUS = '/var/lib/docker/unraid-update-status.json';
+
+// An image reference as Unraid's update status keys it: with a tag.
+function unbox_image_ref($image) {
+    return preg_match('/:[^\/:\s]+$/', $image) || strpos($image, '@') !== false ? $image : "$image:latest";
+}
+
+// The local image id an image reference points to now, '' if not there (cached per request).
+function unbox_image_id($ref) {
+    static $ids = [];
+    if (!isset($ids[$ref])) {
+        [$rc, $out] = unbox_sh('docker image inspect -f "{{.Id}}" ' . escapeshellarg($ref));
+        $ids[$ref] = $rc === 0 ? trim($out) : '';
+    }
+    return $ids[$ref];
+}
+
+// A newer image for this sandbox: Unraid's update check found one in the registry, or a
+// newer one is already here. Unraid keeps its status per image, not per container, so a
+// sandbox still running the old image looks up to date once its image was pulled for
+// another sandbox (Docker tab update, Add): then the image name points elsewhere.
+function unbox_needs_update($c) {
+    static $status = null;
+    $status ??= json_decode((string)@file_get_contents(UNBOX_UPDATE_STATUS), true) ?: [];
+    $ref = unbox_image_ref($c['Config']['Image'] ?? '');
+    if (($status[$ref]['status'] ?? '') === 'false') return true;
+    $id = unbox_image_id($ref);
+    return $id !== '' && $id !== ($c['Image'] ?? '');
+}
+
+// Recreates a sandbox from its Docker template (the image name now points to the new
+// image); it runs again if it ran. The old container is kept aside until the new one
+// runs, so a failure leaves the sandbox as it was. Returns [ok, message].
+function unbox_recreate($name) {
+    $c = unbox_inspect($name);
+    if (!$c || !unbox_is_sandbox($c)) return [false, "$name is not a sandbox."];
+    $tmpl = UNBOX_TEMPLATES . "/my-$name.xml";
+    if (!is_file($tmpl)) return [false, "$name has no Docker template; update it on the Docker tab."];
+    [$cmd, $err] = unbox_docker_cmd($tmpl);
+    if ($cmd === '') return [false, $err];
+    $running = !empty($c['State']['Running']);
+    $aside = "$name-unbox-old";
+    unbox_sh('docker rm -f ' . escapeshellarg($aside));
+    if ($running) unbox_sh('docker stop ' . escapeshellarg($name));
+    [$rc, $out] = unbox_sh('docker rename ' . escapeshellarg($name) . ' ' . escapeshellarg($aside));
+    if ($rc !== 0) {
+        if ($running) unbox_sh('docker start ' . escapeshellarg($name));
+        return [false, "Renaming the old container failed:\n$out"];
+    }
+    $back = function ($why) use ($name, $aside, $running) {
+        unbox_sh('docker rm -f ' . escapeshellarg($name));
+        unbox_sh('docker rename ' . escapeshellarg($aside) . ' ' . escapeshellarg($name));
+        if ($running) unbox_sh('docker start ' . escapeshellarg($name));
+        return [false, "$why\n$name is unchanged."];
+    };
+    [$rc, $out] = unbox_sh($cmd);
+    if ($rc !== 0) return $back("Creating the new container failed:\n$out");
+    if ($running) {
+        [$rc, $out] = unbox_sh('docker start ' . escapeshellarg($name));
+        if ($rc !== 0) return $back("Starting the new container failed:\n$out");
+    }
+    unbox_sh('docker rm -f ' . escapeshellarg($aside));
+    return [true, $running ? "$name runs the new image." : "$name has the new image (stopped, as before)."];
 }
 
 // The sandbox's host-access key: created (~/.ssh/id_ed25519.pub) and added to root's

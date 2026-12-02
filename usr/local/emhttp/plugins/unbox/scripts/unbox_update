@@ -1,0 +1,44 @@
+#!/usr/bin/php -q
+<?php
+/* unbox_update - updates every sandbox with a newer image, in Unraid's Docker dialog
+ * (openDocker): pulls each image once with the Docker tab's progress, then recreates the
+ * sandboxes from their templates (unbox_recreate), and removes old images no container
+ * uses any more. Which sandboxes: unbox_needs_update, worked out here, not passed in
+ * (StartCommand passes arguments through bash). Started by Unbox via StartCommand.php. */
+
+require_once __DIR__ . '/../include/dialog.php';
+
+ub_dialog_start();
+$boxes = array_values(array_filter(unbox_sandboxes(), fn($b) => $b['update']));
+if (!$boxes) {
+    ub_log('<b>Every sandbox is up to date.</b>');
+    ub_dialog_end();
+    exit(0);
+}
+
+$pulled = [];
+foreach (array_unique(array_map(fn($b) => unbox_image_ref($b['image']), $boxes)) as $ref)
+    $pulled[$ref] = ub_pull($ref) === '';
+
+$done = $failed = $olds = [];
+foreach ($boxes as $b) {
+    $name = $b['name'];
+    if (!$pulled[unbox_image_ref($b['image'])]) { $failed[] = $name; continue; }
+    $old = unbox_inspect($name)['Image'] ?? '';
+    $wait = ub_section("Recreating container: $name");
+    [$ok, $msg] = unbox_recreate($name);
+    ub_stop_wait($wait);
+    ub_log($ok ? htmlspecialchars($msg) : "<span class='error'><b>Error:</b> " . nl2br(htmlspecialchars($msg)) . "</span>");
+    if ($ok) { $done[] = $name; if ($old !== '') $olds[$old] = true; } else $failed[] = $name;
+}
+
+// The images the updated sandboxes ran before, if nothing uses them any more (docker
+// refuses to remove one a container still uses).
+foreach (array_keys($olds) as $id) {
+    [$rc] = unbox_sh('docker rmi ' . escapeshellarg($id));
+    if ($rc === 0) ub_log('Removed the old image ' . htmlspecialchars(substr(preg_replace('/^sha256:/', '', $id), 0, 12)) . '.');
+}
+
+if ($done) ub_log('<br><b>Updated: ' . htmlspecialchars(implode(', ', $done)) . '.</b>');
+if ($failed) ub_log("<br><span class='error'><b>Not updated: " . htmlspecialchars(implode(', ', $failed)) . '.</b></span>');
+ub_dialog_end();
