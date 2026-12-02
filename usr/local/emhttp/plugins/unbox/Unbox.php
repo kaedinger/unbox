@@ -74,6 +74,9 @@ $js = [
 #unbox .ub-name { font-size: large; text-transform: uppercase; }
 /* wide enough for the longest label, "Install Claude" (Unraid: bold, uppercase, letter-spaced) */
 #unbox input.ub-btn { width: 150px; min-width: 150px; box-sizing: border-box; }
+/* Settings: a button beside a value (Change…, Download) mustn't make its row taller than a
+   text row. Equal on both sides: the line centers its items, so the text stays put. */
+#ub-sec-settings dd > .ub-line > input.ub-btn.ub-right { margin-top: -3px; margin-bottom: -3px; }
 /* every line under "more" as tall as the one with the autostart switch */
 /* row-gap 0: a closed help row would otherwise make lines with help taller than those without */
 /* align-content: the first row stays on top, so an opened help box doesn't shift the line up */
