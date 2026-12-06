@@ -33,6 +33,8 @@ Unraid has to trust the sandbox's SSH key once: Unbox creates it and shows the l
 - **Install Claude** - a terminal window for the first start: install, log in, accept the bypass warning
 - **Open Remote Control** - straight to the sandbox's current session
 - **Open terminal** - Claude's own terminal in a window, e.g. for `/resume`
+- **Conversation switch** - a list per sandbox: choose a conversation and Claude restarts in it, so Remote Control follows
+- **Update all** sandboxes to the newest image
 - **Claude warnings** - when Claude waits for an answer in its terminal, or Remote Control isn't connected (with **Restart RC**)
 - **Host access per sandbox** - root SSH only while switched on, with prompts
 - **Edit** - memory and CPUs change live; name, LAN exceptions and the conversation setting recreate the container with the same folders. Renaming moves the folder too
@@ -90,4 +92,4 @@ Then, under *Utilities → Unbox*: set up a share, add a sandbox, click **Instal
 
 Unbox was built so Claude Code could develop my other plugins - [Unspin](https://github.com/kaedinger/unspin) and [Unwake](https://github.com/kaedinger/unwake) among them - unattended, on the server they're for, without being able to touch anything else on it. Unbox itself was designed and written with Claude Code, and tested on my own server.
 
-<sub>Current stable version when this post was written: 2026.11.30.77609</sub>
+<sub>Current stable version when this post was written: 2026.12.06.46279</sub>
