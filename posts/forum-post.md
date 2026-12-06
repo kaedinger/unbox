@@ -54,6 +54,10 @@ A sandbox's details: limits, LAN exceptions, autostart, last backup:
 
 ![A sandbox's details](https://raw.githubusercontent.com/kaedinger/unbox/main/images/scr_details.png)
 
+The conversation switch: choose a conversation and Claude restarts in it, so Remote Control follows:
+
+![The conversation switch](https://raw.githubusercontent.com/kaedinger/unbox/main/images/scr_conversations.png)
+
 Inside a sandbox: the LAN is blocked, the internet is open, no root, no sudo:
 
 ![Inside a sandbox: LAN blocked, internet open, no root](https://raw.githubusercontent.com/kaedinger/unbox-sandbox/main/images/scr_terminal.png)
