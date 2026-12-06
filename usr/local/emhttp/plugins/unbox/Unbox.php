@@ -473,7 +473,7 @@ $js = [
     var v = dat[t].version;
     return "This installs <b>v" + v + "</b> now.<br><br>" +
       (t === 'beta'
-        ? "From then on, the Plugins page offers beta versions as updates. Betas get new features first, but are tested less than stable releases.<br><br>"
+        ? "From then on, the Plugins page offers beta versions as updates. Betas get new features first, but are tested less than stable releases and aren't part of the Community Applications review.<br><br>"
         : "From then on, the Plugins page only offers stable releases as updates." +
           (base(ins.version) > v ? " <b>This is a downgrade.</b>" : "") + "<br><br>") +
       "Sandboxes and settings stay as they are. Switching back is possible at any time.";
