@@ -12,7 +12,7 @@ const UNBOX_AUTOSTART = '/var/lib/docker/unraid-autostart';
 const UNBOX_ICON      = '/usr/local/emhttp/plugins/unbox/images/sandbox.png';
 const UNBOX_ICON_DIRS = ['/var/lib/docker/unraid/images',
                          '/usr/local/emhttp/state/plugins/dynamix.docker.manager/images'];
-const UNBOX_HA        = '/usr/local/lib/claude-sandbox/host-access.sh';
+const UNBOX_HA        = __DIR__ . '/host-access.sh';   // the plugin's own copy, see there
 const UNBOX_REPO      = 'https://github.com/kaedinger/unbox';
 const UNBOX_PLG       = '/boot/config/plugins/unbox.plg';
 const CHANNEL_URLS    = [
@@ -777,8 +777,8 @@ function unbox_start_stop($name, $start) {
 
 // ---------- host access ----------
 
-// Runs host-access.sh taken from the sandbox's own image: a fresh container from
-// the image never sees changes made inside the sandbox.
+// Runs the plugin's own host-access.sh, as root on the host: the code comes with the
+// plugin package, never from an image.
 function unbox_host_access($name, $action) {
     if (!in_array($action, ['on', 'off', 'status', 'key'], true)) return [false, 'Unknown action.'];
     $c = unbox_inspect($name);
@@ -786,10 +786,7 @@ function unbox_host_access($name, $action) {
     if (empty($c['State']['Running'])) return [false, "$name is not running."];
     if ($action === 'on' && !unbox_key_state(unbox_mount($c, '/home/claude'))['present'])
         return [false, "Add $name's SSH key to root's authorized keys first."];
-    $img = escapeshellarg($c['Image']);
-    $cmd = "set -o pipefail; docker run --rm --entrypoint cat $img " . UNBOX_HA
-         . ' | bash -s -- ' . escapeshellarg($name) . ' ' . $action;
-    [$rc, $out] = unbox_sh('bash -c ' . escapeshellarg($cmd));
+    [$rc, $out] = unbox_sh('bash ' . escapeshellarg(UNBOX_HA) . ' ' . escapeshellarg($name) . ' ' . $action);
     return [$rc === 0, $out];
 }
 

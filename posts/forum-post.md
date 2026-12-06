@@ -24,7 +24,7 @@ Unbox creates every sandbox from a Docker template, so it's a normal container o
 
 Off by default. Switched on for one sandbox, its Claude may `ssh host` and is root on the server - in manual mode, so every action needs your approval in Remote Control. Switched off, the firewall blocks the server again and Claude is back in bypass mode. Switching restarts only Claude; the conversation continues.
 
-Unraid has to trust the sandbox's SSH key once: Unbox creates it and shows the line for *Users → root → SSH authorized keys*. Unbox never edits `authorized_keys` itself, and the switch never runs anything the sandbox could have changed.
+Unraid has to trust the sandbox's SSH key once: Unbox creates it and shows the line for *Users → root → SSH authorized keys*. Unbox never edits `authorized_keys` itself. The switch runs a script as root on the host; it ships with Unbox and never runs anything the sandbox could have changed.
 
 ### Features
 

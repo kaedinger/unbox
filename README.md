@@ -37,7 +37,7 @@ Each sandbox gets a folder in one share:
 
 Off by default. Switched on for one sandbox, its Claude may `ssh host` and is root on the server, in manual mode: every action needs approval in Remote Control. Switched off, the firewall blocks the server again and Claude is back in bypass mode. Switching restarts only Claude; the conversation continues.
 
-For this, Unraid has to trust the sandbox's own SSH key once: Unbox creates it and shows the line for *Users → root → SSH authorized keys*. Unbox never edits `authorized_keys` itself. The switch runs `host-access.sh` from the sandbox's image, never from the running sandbox, and executes nothing the sandbox could have changed.
+For this, Unraid has to trust the sandbox's own SSH key once: Unbox creates it and shows the line for *Users → root → SSH authorized keys*. Unbox never edits `authorized_keys` itself. The switch runs `host-access.sh` as root on the host. The script ships with Unbox, never comes from an image or the running sandbox, and executes nothing the sandbox could have changed.
 
 ---
 
