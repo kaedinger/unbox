@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
   <!ENTITY name       "unbox">
   <!ENTITY author     "kaedinger">
-  <!ENTITY version   "2026.12.06.46279">
+  <!ENTITY version   "2026.12.07.34736">
   <!ENTITY launch     "Utilities/Unbox">
   <!ENTITY releaseURL "https://github.com/kaedinger/unbox/releases/latest/download">
   <!ENTITY pluginURL  "&releaseURL;/unbox.plg">
@@ -20,6 +20,9 @@
 >
 
 <CHANGES>
+### 2026.12.07.34736
+- fix: the channel switch confirmation shows the release version as plain text
+
 ### 2026.12.06.46279
 - feat: Conversation switch: a list per sandbox; choosing a conversation restarts Claude in it, so Remote Control follows
 - feat: Update all: updates all sandboxes to the newest image

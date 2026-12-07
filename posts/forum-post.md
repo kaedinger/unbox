@@ -94,4 +94,4 @@ Then, under *Utilities → Unbox*: set up a share, add a sandbox, click **Instal
 
 Unbox was built so Claude Code could develop my other plugins - [Unspin](https://github.com/kaedinger/unspin) and [Unwake](https://github.com/kaedinger/unwake) among them - unattended, on the server they're for, without being able to touch anything else on it. Unbox itself was designed and written with Claude Code, and tested on my own server.
 
-<sub>Current stable version when this post was written: 2026.12.06.46279</sub>
+<sub>Current stable version when this post was written: 2026.12.07.34736</sub>
