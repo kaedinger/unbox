@@ -471,7 +471,7 @@ $js = [
   }
   function note(t) {
     var v = dat[t].version;
-    return "This installs <b>v" + v + "</b> now.<br><br>" +
+    return "This installs <b>v" + $('<i>').text(v).html() + "</b> now.<br><br>" +
       (t === 'beta'
         ? "From then on, the Plugins page offers beta versions as updates. Betas get new features first, but are tested less than stable releases and aren't part of the Community Applications review.<br><br>"
         : "From then on, the Plugins page only offers stable releases as updates." +
