@@ -66,7 +66,7 @@ For this, Unraid has to trust the sandbox's own SSH key once: Unbox creates it a
 
 ## Installation
 
-### Via Community Applications (coming soon)
+### Via Community Applications (recommended)
 
 Search for **Unbox** and click Install.
 

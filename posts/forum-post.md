@@ -68,8 +68,6 @@ Claude Code in a sandbox, in bypass mode, explaining its own rules:
 
 ### Installation
 
-**Not out yet:** Unbox isn't in Community Applications yet. This post will be updated once it is.
-
 **Via Community Applications (recommended):** search for **Unbox** and click Install.
 
 **Manual:**
