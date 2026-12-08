@@ -18,7 +18,9 @@
 # authorized_keys.
 #
 # While host access is on, Claude runs with prompts: "on" adds settings that disable
-# bypass and auto mode to the managed settings, restarts Claude (see restart_claude; the
+# bypass and auto mode to the managed settings and make them the only source of
+# permission rules, hooks and MCP servers (whatever Claude wrote into user or project
+# settings in bypass mode doesn't apply), restarts Claude (see restart_claude; the
 # container keeps running and the conversation continues) and only then opens the
 # firewall. "off" closes the firewall, removes them again and restarts Claude the
 # same way, back in bypass mode.
@@ -48,7 +50,7 @@ MARK="$NAME-host-access"
 RULE=(-d "$HOST" -p tcp --dport "$PORT" -m comment --comment "$MARK" -j ACCEPT)
 MANAGED=/etc/claude-code/managed-settings.json
 BASE=/usr/local/share/claude-sandbox/managed-settings.json
-PROMPTS_ON='{"permissions":{"disableBypassPermissionsMode":"disable","disableAutoMode":"disable","defaultMode":"default"}}'
+PROMPTS_ON='{"permissions":{"disableBypassPermissionsMode":"disable","disableAutoMode":"disable","defaultMode":"default"},"allowManagedPermissionRulesOnly":true,"allowManagedHooksOnly":true,"allowManagedMcpServersOnly":true,"allowedMcpServers":[]}'
 
 img=$(docker inspect -f '{{.Image}}' "$NAME")
 ipt() {
@@ -131,7 +133,9 @@ restart_claude() {
 # Let the autostart loop bring Claude back (runs on exit, also after an error).
 finish_switch() { in_home 'rm -f ~/.switching ~/.resume'; }
 rule_on() { ipt -C OUTPUT "${RULE[@]}" 2>/dev/null; }
-prompts_on() { docker cp "$NAME:$MANAGED" - 2>/dev/null | tar -xO 2>/dev/null | grep -q disableBypassPermissionsMode; }
+managed_has() { docker cp "$NAME:$MANAGED" - 2>/dev/null | tar -xO 2>/dev/null | grep -q "$1"; }
+prompts_on() { managed_has disableBypassPermissionsMode; }
+managed_only() { managed_has allowManagedPermissionRulesOnly; }
 
 case $ACTION in
 key)
@@ -151,10 +155,10 @@ on)
     grep -q "^Host host$" ~/.ssh/config 2>/dev/null ||
       printf "Host host\n  HostName %s\n  Port %s\n  User root\n" "$2" "$3" >> ~/.ssh/config' \
     _ "[$HOST]:$PORT $(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)" "$HOST" "$PORT"
-  if rule_on && prompts_on; then echo "host access is already ON"; exit 0; fi
+  if rule_on && prompts_on && managed_only; then echo "host access is already ON"; exit 0; fi
   ipt -C OUTPUT -d 10.0.0.0/8 -j REJECT 2>/dev/null ||
     { echo "base firewall not in place; host access stays off" >&2; exit 1; }
-  # Prompts on before the port opens; nothing from the bypass session survives.
+  # Prompts on before the port opens; no process from the bypass session survives.
   set_managed "$PROMPTS_ON"
   restart_claude || { echo "host access stays off" >&2; exit 1; }
   rule_on || ipt -I OUTPUT 1 "${RULE[@]}"
@@ -170,6 +174,7 @@ off)
 status)
   echo "host access: $(rule_on && echo ON || echo OFF)"
   echo "prompts:     $(prompts_on && echo enforced || echo not enforced)"
+  echo "settings:    $(managed_only && echo "managed only" || echo "user and project too")"
   ;;
 *) usage ;;
 esac
