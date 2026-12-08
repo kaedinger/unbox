@@ -34,6 +34,9 @@ const CUSTOMS_MAX_INBOX   = 8388608;   // the whole in/ folder, as fetched
 const CUSTOMS_MAX_PENDING = 20;
 const CUSTOMS_MAX_OUT     = 1048576;   // stdout and stderr, each
 const CUSTOMS_MAX_SCRIPT  = 262144;    // a script shown in full
+const CUSTOMS_MAX_PUT     = 67108864;  // a file to put
+const CUSTOMS_MAX_STAGE   = 268435456; // all files waiting, together (/tmp is RAM)
+const CUSTOMS_MAX_SHOW    = 2097152;   // text or diff shown in the window
 const CUSTOMS_KEEP        = 7 * 86400; // finished declarations kept this long
 const CUSTOMS_URL         = '/plugins/unbox/Customs.php?name=';
 
@@ -155,6 +158,7 @@ function customs_switch($name, $do) {
             $st = customs_state($name, $id, fn($s) => $s['state'] === 'pending'
                 ? ['state' => 'refused', 'note' => 'Customs was closed.', 'decided' => time()] + $s : null);
             if (($st['note'] ?? '') === 'Customs was closed.' && ($st['answered'] ?? 0) === 0) {
+                customs_drop_file($name, $id);
                 customs_answer($name, $id, ['status' => 'refused', 'note' => 'Customs was closed.']);
                 customs_state($name, $id, fn($s) => ['answered' => time()] + $s);
             }
@@ -250,8 +254,7 @@ function customs_poll($name) {
             elseif (filesize($f) > CUSTOMS_MAX_REQ) $err = 'The declaration is larger than 256 KB.';
             elseif ($pending >= CUSTOMS_MAX_PENDING) $err = 'Too many declarations are waiting (20); wait for the user.';
             $req = $err ? null : customs_validate(json_decode((string)file_get_contents($f), true), $err);
-            customs_take($name, $id, $req, $err);
-            if (!$err) $pending++;
+            if (customs_take($name, $id, $req, $err)) $pending++;
             $acks[".customs/out/$id.ack"] = ["received\n", 0600];
         }
         if ($acks) customs_put($name, $acks);
@@ -261,22 +264,59 @@ function customs_poll($name) {
     }
 }
 
-// Stages one declaration (or its rejection, which is answered right away).
+// Stages one declaration for the user. One that can't work is answered right away and
+// never reaches the user. Returns whether it waits for the user.
 function customs_take($name, $id, $req, $err) {
     $dir = customs_stage($name, $id);
     @mkdir(CUSTOMS_STAGE . "/$name", 0700, true);
-    if (!@mkdir($dir, 0700)) return;
-    if ($err) {
+    if (!@mkdir($dir, 0700)) return false;
+    $invalid = function ($err) use ($name, $id, $dir) {
+        customs_drop_file($name, $id);
         customs_write("$dir/state.json", ['state' => 'invalid', 'message' => $err, 'at' => time(), 'answered' => time()]);
         customs_answer($name, $id, ['status' => 'invalid', 'message' => $err]);
         customs_log($name, $id, 'invalid', ['message' => $err]);
-        return;
+        return false;
+    };
+    if ($err) return $invalid($err);
+    if ($req['type'] === 'put') {
+        // the snapshot: the file is fetched now, and only this copy is ever shown or written
+        $err = customs_fetch($name, $req['src'], "$dir/file");
+        if ($err) return $invalid($err);
+        $req['view'] = customs_view_put($req, "$dir/file");
+        if ($req['view']['error']) return $invalid($req['view']['error'] . ' Nothing was written.');
+        $log = ['src' => $req['src'], 'dst' => $req['dst'], 'bytes' => $req['view']['size'], 'sha256' => $req['view']['sha256']];
+    } else {
+        $req['view'] = customs_view($req);
+        $log = ['argv' => $req['argv'], 'cwd' => $req['cwd'], 'program' => $req['view']['real'], 'sha256' => $req['view']['sha256']];
     }
-    $req['view'] = customs_view($req);
     customs_write("$dir/request.json", $req);
     customs_write("$dir/state.json", ['state' => 'pending', 'at' => time(), 'answered' => 0]);
-    customs_log($name, $id, 'declared', ['type' => $req['type'], 'argv' => $req['argv'], 'cwd' => $req['cwd'],
-        'why' => $req['why'], 'program' => $req['view']['real'], 'sha256' => $req['view']['sha256']]);
+    customs_log($name, $id, 'declared', ['type' => $req['type'], 'why' => $req['why']] + $log);
+    return true;
+}
+
+// Copies one regular file out of the sandbox (docker cp, so a symlink stays a symlink and
+// is refused). Returns an error text, or null.
+function customs_fetch($name, $src, $to) {
+    $total = 0;
+    foreach (glob(CUSTOMS_STAGE . '/*/*/file') ?: [] as $f) $total += filesize($f);
+    if ($total > CUSTOMS_MAX_STAGE) return 'Customs holds too many files waiting (256 MB); wait for the user.';
+    $tar = "$to.tar";
+    unbox_sh('docker cp ' . escapeshellarg("$name:$src") . ' - | head -c ' . (CUSTOMS_MAX_PUT + 65536) . ' > ' . escapeshellarg($tar));
+    try {
+        if (!is_file($tar) || filesize($tar) === 0) return "$src doesn't exist in the sandbox.";
+        if (filesize($tar) > CUSTOMS_MAX_PUT) return "$src is larger than 64 MB.";
+        [$rc, $list] = unbox_sh('tar -tvf ' . escapeshellarg($tar));
+        $lines = array_values(array_filter(explode("\n", trim($list))));
+        if ($rc !== 0 || count($lines) !== 1) return "$src is not a single file (a folder?).";
+        if ($lines[0][0] !== '-') return "$src is not a regular file (a link?).";
+        [$rc] = unbox_sh('tar -xOf ' . escapeshellarg($tar) . ' > ' . escapeshellarg($to));
+        if ($rc !== 0) return "$src couldn't be read.";
+        chmod($to, 0600);
+        return null;
+    } finally {
+        @unlink($tar);
+    }
 }
 
 function customs_notify($name, $pending) {
@@ -303,18 +343,37 @@ function customs_cleanup($name) {
 function customs_validate($j, &$err) {
     if (!is_array($j)) { $err = 'The declaration is not valid JSON.'; return null; }
     $type = $j['type'] ?? '';
-    if ($type !== 'run') { $err = "Unknown type \"" . (is_string($type) ? substr($type, 0, 20) : '?') . "\"; this Customs knows: run."; return null; }
+    if ($type !== 'run' && $type !== 'put') { $err = "Unknown type \"" . (is_string($type) ? substr($type, 0, 20) : '?') . "\"; this Customs knows: run, put."; return null; }
+    $why = $j['why'] ?? '';
+    if (!is_string($why) || strlen($why) > 4000) { $err = 'why must be a text of at most 4000 bytes.'; return null; }
+    if ($type === 'put') {
+        $src = $j['src'] ?? null;
+        $dst = $j['dst'] ?? null;
+        if (!customs_clean_path($src)) { $err = 'src must be an absolute path in the sandbox.'; return null; }
+        if (!customs_clean_path($dst) || $dst === '/') { $err = 'dst must be a clean absolute path on the server (no ".", "..", "//" or trailing "/").'; return null; }
+        $mode = $j['mode'] ?? null;
+        if ($mode !== null && (!is_string($mode) || !preg_match('/^[0-7]{3,4}$/', $mode))) { $err = 'mode must be octal, like "644".'; return null; }
+        $owner = $j['owner'] ?? null;
+        if ($owner !== null && (!is_string($owner) || !preg_match('/^[a-z_][a-z0-9_-]{0,31}:[a-z_][a-z0-9_-]{0,31}$/', $owner))) { $err = 'owner must be "user:group".'; return null; }
+        return ['type' => 'put', 'src' => $src, 'dst' => $dst, 'mode' => $mode, 'owner' => $owner, 'why' => $why];
+    }
     $argv = $j['argv'] ?? null;
     if (!is_array($argv) || !array_is_list($argv) || !$argv || count($argv) > 256) { $err = 'argv must be a list of 1 to 256 strings.'; return null; }
     foreach ($argv as $a) if (!is_string($a) || str_contains($a, "\0")) { $err = 'argv must be a list of strings without NUL.'; return null; }
     if ($argv[0] === '') { $err = 'The command (argv[0]) is empty.'; return null; }
     $cwd = $j['cwd'] ?? '/root';
     if (!is_string($cwd) || $cwd === '' || $cwd[0] !== '/' || str_contains($cwd, "\0") || strlen($cwd) > 4096) { $err = 'cwd must be an absolute path.'; return null; }
-    $why = $j['why'] ?? '';
-    if (!is_string($why) || strlen($why) > 4000) { $err = 'why must be a text of at most 4000 bytes.'; return null; }
     $timeout = $j['timeout'] ?? 300;
     if (!is_int($timeout) || $timeout < 1 || $timeout > 3600) { $err = 'timeout must be 1 to 3600 seconds.'; return null; }
     return ['type' => 'run', 'argv' => $argv, 'cwd' => $cwd, 'why' => $why, 'timeout' => $timeout];
+}
+
+// An absolute path without ".", ".." or empty parts, without a trailing "/" or NUL.
+function customs_clean_path($p) {
+    if (!is_string($p) || $p === '' || $p[0] !== '/' || strlen($p) > 4096 || str_contains($p, "\0")) return false;
+    if ($p === '/') return true;
+    foreach (explode('/', substr($p, 1)) as $part) if ($part === '' || $part === '.' || $part === '..') return false;
+    return true;
 }
 
 // argv[0] as the server runs it: a path is taken as given (absolute only), a name is
@@ -341,20 +400,142 @@ function customs_view($req) {
     return $v;
 }
 
+// What the window shows for a file to put: size, hash, kind, counts of characters
+// outside ASCII, where it goes (folders resolved), what is there now, and the content as
+// a diff against it (or in full for a new file). Problems that stop the write: 'error'.
+function customs_view_put($req, $file) {
+    $data = (string)file_get_contents($file);
+    $text = !str_contains($data, "\0") && mb_check_encoding($data, 'UTF-8');
+    $v = ['size' => strlen($data), 'sha256' => hash('sha256', $data), 'binary' => !$text,
+          'kind' => $text ? 'text' : customs_kind($data), 'nonascii' => 0, 'bidi' => 0, 'long_lines' => 0,
+          'text' => null, 'diff' => null, 'same' => false, 'too_big' => false, 'error' => null];
+    if ($text) {
+        $v['nonascii'] = preg_match_all('/[^\x09\x0A\x20-\x7E]/u', $data);
+        $v['bidi'] = preg_match_all('/[\x{061C}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]/u', $data);
+        $v['long_lines'] = preg_match_all('/^[^\n]{301,}$/mu', $data);
+    }
+    $v = array_merge($v, customs_target($req['dst']));
+    $old = $v['old'];
+    if (!$v['error']) {
+        if ($old['link'])
+            $v['error'] = "{$v['target']} is a symlink (to {$old['link']}). Declare the real path instead.";
+        elseif ($old['dir'])
+            $v['error'] = "{$v['target']} is a folder. Give the full path of the file, e.g. {$v['target']}/" . basename($req['src']) . '.';
+    }
+    $v['mode_new'] = $req['mode'] ?? $old['mode'] ?? '644';
+    $v['owner_new'] = $req['owner'] ?? $old['owner'] ?? 'root:root';
+    [$u, $g] = explode(':', $v['owner_new']) + [1 => ''];
+    $v['owner_ok'] = posix_getpwnam($u) !== false && posix_getgrnam($g) !== false;
+    $v['same'] = $old['exists'] && $old['sha256'] === $v['sha256'];
+    if ($text && $v['size'] > CUSTOMS_MAX_SHOW) $v['too_big'] = true;
+    elseif ($text && $old['exists'] && $old['text'] && !$v['same']) {
+        [, $diff] = unbox_sh('diff -u --label ' . escapeshellarg("{$v['target']} (now)") . ' --label '
+            . escapeshellarg("{$v['target']} (new)") . ' -- ' . escapeshellarg($v['target']) . ' ' . escapeshellarg($file)
+            . ' | head -c ' . CUSTOMS_MAX_SHOW);
+        $v['diff'] = $diff;
+    } elseif ($text && !$v['same']) $v['text'] = $data;
+    return $v;
+}
+
+// Where a path really leads on the server: the deepest existing folder resolved (symlinks
+// in the path followed), the folders that would be created, and what is there now.
+function customs_target($dst) {
+    $parts = explode('/', substr(dirname($dst), 1));
+    if ($parts === ['']) $parts = [];
+    $have = '/';
+    $missing = [];
+    foreach ($parts as $i => $p) {
+        $next = rtrim($have, '/') . "/$p";
+        if (!file_exists($next) && !is_link($next)) { $missing = array_slice($parts, $i); break; }
+        $have = $next;
+    }
+    $real = realpath($have);
+    $err = null;
+    if ($real === false || !is_dir($real)) $err = "$have is not a folder.";
+    $dir = rtrim((string)$real, '/') . ($missing ? '/' . implode('/', $missing) : '');
+    $creates = [];
+    foreach ($missing as $i => $p) $creates[] = rtrim((string)$real, '/') . '/' . implode('/', array_slice($missing, 0, $i + 1));
+    $target = rtrim($dir, '/') . '/' . basename($dst);
+    return ['target' => $target, 'creates' => $creates, 'error' => $err, 'old' => customs_file_state($target)];
+}
+
+// A file on the server as it is now (not following a symlink at the end).
+function customs_file_state($p) {
+    clearstatcache(true, $p);
+    $s = ['exists' => false, 'link' => null, 'dir' => false, 'sha256' => null, 'size' => null, 'mode' => null,
+          'owner' => null, 'text' => false];
+    if (is_link($p)) return ['exists' => true, 'link' => (string)readlink($p)] + $s;
+    if (!file_exists($p)) return $s;
+    if (is_dir($p)) return ['exists' => true, 'dir' => true] + $s;
+    $st = stat($p);
+    $head = (string)@file_get_contents($p, false, null, 0, 65536);
+    return ['exists' => true, 'sha256' => hash_file('sha256', $p), 'size' => $st['size'],
+            'mode' => sprintf('%o', $st['mode'] & 07777),
+            'owner' => (posix_getpwuid($st['uid'])['name'] ?? $st['uid']) . ':' . (posix_getgrgid($st['gid'])['name'] ?? $st['gid']),
+            'text' => !str_contains($head, "\0") && mb_check_encoding($head, 'UTF-8')] + $s;
+}
+
+// A binary's kind, from its first bytes.
+function customs_kind($d) {
+    foreach (["\x7fELF" => 'ELF program or library', "\x1f\x8b" => 'gzip archive', "\xfd7zXZ\x00" => 'xz archive',
+              "PK\x03\x04" => 'zip archive', 'BZh' => 'bzip2 archive', "\x28\xb5\x2f\xfd" => 'zstd archive',
+              "\x89PNG" => 'PNG image', "\xff\xd8\xff" => 'JPEG image', '%PDF' => 'PDF'] as $m => $k)
+        if (str_starts_with($d, $m)) return $k;
+    return substr($d, 257, 5) === 'ustar' ? 'tar archive' : 'binary';
+}
+
 // ---------- the window ----------
 
+// All declarations of a sandbox, without the bulky parts (file contents, diffs, scripts,
+// output): the window polls this every 2 seconds and fetches those with customs_item.
 function customs_list($name) {
     if (!customs_sandbox($name)) return ['ok' => false, 'message' => "$name is not a sandbox."];
     $items = [];
     foreach (glob(CUSTOMS_STAGE . "/$name/*", GLOB_ONLYDIR) ?: [] as $d) {
-        $st = customs_read("$d/state.json");
-        if (!$st) continue;
-        $item = ['id' => basename($d), 'state' => $st] + ['request' => customs_read("$d/request.json")];
-        if (is_file("$d/result.json")) $item['result'] = customs_read("$d/result.json");
+        $item = customs_item_read($name, basename($d));
+        if (!$item) continue;
+        foreach (['script', 'text', 'diff'] as $k) if (isset($item['request']['view'][$k])) unset($item['request']['view'][$k]);
+        if (isset($item['result'])) unset($item['result']['stdout'], $item['result']['stderr']);
         $items[] = $item;
     }
     usort($items, fn($a, $b) => ($a['state']['at'] ?? 0) <=> ($b['state']['at'] ?? 0));
     return ['ok' => true, 'name' => $name] + customs_status($name) + ['items' => $items];
+}
+
+function customs_item_read($name, $id) {
+    $d = customs_stage($name, $id);
+    $st = customs_read("$d/state.json");
+    if (!$st) return null;
+    $item = ['id' => $id, 'state' => $st, 'request' => customs_read("$d/request.json")];
+    if (is_file("$d/result.json")) $item['result'] = customs_read("$d/result.json");
+    return $item;
+}
+
+function customs_item($name, $id) {
+    if (!customs_sandbox($name)) return ['ok' => false, 'message' => "$name is not a sandbox."];
+    if (!is_string($id) || !preg_match(CUSTOMS_ID, $id)) return ['ok' => false, 'message' => 'Unknown declaration.'];
+    $item = customs_item_read($name, $id);
+    return $item ? ['ok' => true, 'item' => $item] : ['ok' => false, 'message' => 'Unknown declaration.'];
+}
+
+// Removes decided declarations from the window ($ids: a list, or 'all'). Waiting or
+// running ones stay; the log keeps every one.
+function customs_forget($name, $ids) {
+    if (!customs_sandbox($name)) return [false, "$name is not a sandbox."];
+    $n = 0;
+    foreach (glob(CUSTOMS_STAGE . "/$name/*", GLOB_ONLYDIR) ?: [] as $d) {
+        if ($ids !== 'all' && !in_array(basename($d), $ids, true)) continue;
+        $st = customs_read("$d/state.json");
+        if (!$st || in_array($st['state'], ['pending', 'approved', 'running'], true)) continue;
+        unbox_sh('rm -rf ' . escapeshellarg($d));
+        $n++;
+    }
+    return [true, "Removed $n."];
+}
+
+// The snapshot of a put goes once the declaration is decided (its hash stays on record).
+function customs_drop_file($name, $id) {
+    @unlink(customs_stage($name, $id) . '/file');
 }
 
 function customs_decide($name, $id, $decision, $note) {
@@ -374,6 +555,7 @@ function customs_decide($name, $id, $decision, $note) {
         exec('setsid php ' . escapeshellarg(__FILE__) . ' run ' . escapeshellarg($name) . ' ' . escapeshellarg($id) . ' >/dev/null 2>&1 &');
         return [true, 'Approved.'];
     }
+    customs_drop_file($name, $id);
     if (customs_answer($name, $id, ['status' => 'refused', 'note' => $note]))
         customs_state($name, $id, fn($s) => ['answered' => time()] + $s);
     return [true, 'Refused.'];
@@ -392,13 +574,45 @@ function customs_run($name, $id) {
     });
     if (!$go) exit(0);
     $req = customs_read("$dir/request.json");
-    $res = customs_exec($req);
+    $res = $req['type'] === 'put' ? customs_exec_put($req, "$dir/file") : customs_exec($req);
+    customs_drop_file($name, $id);
     customs_write("$dir/result.json", $res);
     customs_state($name, $id, fn($s) => ['state' => $res['status'] === 'done' ? 'done' : 'error', 'ended' => time()] + $s);
     customs_log($name, $id, $res['status'], ['exit' => $res['exit'] ?? null, 'seconds' => $res['seconds'] ?? null,
         'stdout_bytes' => $res['stdout_bytes'] ?? 0, 'stderr_bytes' => $res['stderr_bytes'] ?? 0,
         'message' => $res['message'] ?? null]);
     if (customs_answer($name, $id, $res)) customs_state($name, $id, fn($s) => ['answered' => time()] + $s);
+}
+
+// Writes an approved "put" exactly as shown: the snapshot (same hash), to the same place,
+// replacing what was there when it was reviewed (if that changed since, nothing is
+// written). Atomic: a temporary file in the same folder, renamed over the target.
+function customs_exec_put($req, $file) {
+    $v = $req['view'];
+    $fail = fn($m) => ['status' => 'error', 'message' => "$m Nothing was written."];
+    if ($v['error']) return $fail($v['error']);
+    if (!is_file($file) || hash_file('sha256', $file) !== $v['sha256']) return $fail('The snapshot is gone or changed.');
+    $now = customs_target($req['dst']);
+    if ($now['error']) return $fail($now['error']);
+    if ($now['target'] !== $v['target'] || $now['creates'] !== $v['creates'])
+        return $fail("The path to {$req['dst']} changed since you reviewed it.");
+    $old = $v['old'];
+    $cur = $now['old'];
+    if ($cur['exists'] !== $old['exists'] || $cur['link'] !== $old['link'] || $cur['dir'] !== $old['dir'] || $cur['sha256'] !== $old['sha256'])
+        return $fail("{$v['target']} changed since you reviewed it.");
+    $start = microtime(true);
+    foreach ($v['creates'] as $d) if (!is_dir($d) && !@mkdir($d, 0755)) return $fail("The folder $d couldn't be created.");
+    $tmp = dirname($v['target']) . '/.' . basename($v['target']) . '.customs-' . bin2hex(random_bytes(4));
+    if (!@copy($file, $tmp)) return $fail("{$v['target']} couldn't be written.");
+    $warn = [];
+    if (!@chmod($tmp, octdec($v['mode_new']))) $warn[] = "mode {$v['mode_new']} couldn't be set";
+    [$u, $g] = explode(':', $v['owner_new']) + [1 => ''];
+    if (!@chown($tmp, $u) || !@chgrp($tmp, $g)) $warn[] = "owner {$v['owner_new']} couldn't be set";
+    if (!@rename($tmp, $v['target'])) { @unlink($tmp); return $fail("{$v['target']} couldn't be replaced."); }
+    $out = "wrote {$v['target']} ({$v['size']} bytes, mode {$v['mode_new']}, owner {$v['owner_new']})\n";
+    $err = $warn ? 'customs: ' . implode('; ', $warn) . " (e.g. on the flash drive, which has no owners or modes)\n" : '';
+    return ['status' => 'done', 'exit' => 0, 'timed_out' => false, 'seconds' => round(microtime(true) - $start, 2),
+            'stdout' => $out, 'stderr' => $err, 'stdout_bytes' => strlen($out), 'stderr_bytes' => strlen($err), 'truncated' => false];
 }
 
 // Runs an approved "run" declaration exactly as shown: the program resolved when it was

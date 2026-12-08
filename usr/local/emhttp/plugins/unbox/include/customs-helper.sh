@@ -36,11 +36,11 @@ wait_for() {
   local id=$1 end=$((SECONDS + WAIT)) said=
   [[ $id =~ ^[0-9a-z][0-9a-z-]{0,47}$ ]] || die "no such declaration: $id"
   while [ "$SECONDS" -lt "$end" ]; do
+    [ -f "$D/out/$id.json" ] && answer "$id"
     if [ -f "$D/out/$id.ack" ]; then
       rm -f "$D/in/$id.json" "$D/out/$id.ack"
       [ -n "$said" ] || { echo "customs: $id is waiting for the user's approval in Unbox Customs..." >&2; said=1; }
     fi
-    [ -f "$D/out/$id.json" ] && answer "$id"
     sleep 1
   done
   echo "customs: still waiting. Keep waiting with: customs wait $id" >&2
@@ -77,11 +77,32 @@ run() {
     '{v: 1, type: "run", argv: $argv, cwd: $cwd, why: $why, timeout: $t}')"
 }
 
+put() {
+  local why='' mode='' owner='' src
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --why) why=${2-}; shift 2 ;;
+      --mode) mode=${2-}; shift 2 ;;
+      --owner) owner=${2-}; shift 2 ;;
+      --) shift; break ;;
+      -*) die "unknown option $1 (see: customs help)" ;;
+      *) break ;;
+    esac
+  done
+  [ $# -eq 2 ] || die "usage: customs put [--why TEXT] [--mode 644] [--owner USER:GROUP] SRC DST"
+  [ -f "$1" ] && [ ! -L "$1" ] || die "$1 must be a regular file (not a link or a folder)"
+  src=$(realpath -s -- "$1")
+  declare_it "$(jq -n --arg src "$src" --arg dst "$2" --arg why "$why" --arg mode "$mode" --arg owner "$owner" \
+    '{v: 1, type: "put", src: $src, dst: $dst, why: $why}
+     + (if $mode != "" then {mode: $mode} else {} end) + (if $owner != "" then {owner: $owner} else {} end)')"
+}
+
 case ${1:-help} in
   run) shift; run "$@" ;;
+  put) shift; put "$@" ;;
   wait) [ $# -eq 2 ] || die "usage: customs wait ID"; wait_for "$2" ;;
   status) if is_open; then echo "Customs is open."; else echo "Customs is closed."; exit 3; fi ;;
   help|-h|--help) cat "$D/README.md" 2>/dev/null || echo "customs: no README; is Customs set up?" ;;
-  put|get) die "$1 isn't available yet in this Customs" ;;
+  get) die "get isn't available yet in this Customs" ;;
   *) die "unknown command $1 (see: customs help)" ;;
 esac

@@ -53,3 +53,22 @@ button:disabled { opacity: .5; cursor: default; }
 .refuse { background: transparent; color: var(--fg); border-color: var(--line); }
 .note-text { background: transparent; padding: 0; font-family: inherit; }
 .msg { margin: 8px 0 0; }
+#cu-history { margin-top: 28px; }
+#cu-history > summary { display: flex; align-items: center; gap: 12px; }
+#cu-history > summary h2 { margin: 0; display: inline; }
+button.small { padding: 2px 10px; font-size: 12px; font-weight: 600; background: transparent; color: var(--muted);
+  border-color: var(--line); }
+button.small:hover { color: var(--bad); border-color: var(--bad); }
+#cu-done { margin-top: 8px; }
+.hist { margin: 0; border-bottom: 1px solid var(--line); }
+.hist-line { display: flex; align-items: center; gap: 12px; padding: 6px 4px; color: var(--fg); font-size: 13px; }
+.hist-line .card-state { margin-left: 0; min-width: 9em; }
+.hist-what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: 13px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.hist > .card { margin: 4px 0 10px 18px; }
+.diff span { display: inline-block; min-width: 100%; }
+.d-add { background: #e3f4e8; color: #1e5c37; } .d-del { background: #fbe4e4; color: #8b2323; }
+.d-hunk { color: var(--accent); } .d-file { color: var(--muted); font-weight: 600; }
+@media (prefers-color-scheme: dark) {
+  .d-add { background: #1f3a2a; color: #9be0b4; } .d-del { background: #4a2222; color: #ffb3b3; }
+}

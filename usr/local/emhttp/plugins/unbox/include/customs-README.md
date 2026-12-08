@@ -9,6 +9,7 @@ the server. Nothing runs until the user approves it.
 
     customs status
     customs run [--why TEXT] [--cwd DIR] [--timeout SECONDS] -- COMMAND [ARGS...]
+    customs put [--why TEXT] [--mode 644] [--owner USER:GROUP] SRC DST
     customs wait ID
     customs help
 
@@ -27,6 +28,25 @@ output and exits with its exit code.
 - **Output** is cut at 1 MB per stream.
 - **--why** is shown to the user next to the command. Say what you want to find out or
   change, and why.
+
+`customs put` copies one file from the sandbox onto the server.
+
+- **SRC** is a regular file in the sandbox (not a link, not a folder), at most 64 MB.
+  It's copied the moment Customs receives the declaration: the user sees that copy,
+  and exactly that copy is written. Changing SRC afterwards changes nothing.
+- **DST** is the full path of the file on the server (not its folder), without `.`, `..`
+  or a trailing `/`. Missing folders are created (the user sees which). A DST that is a
+  folder or a symlink is answered right away with exit code 6, without asking the user:
+  declare the full, real path.
+- **What the user sees:** a diff against the file that's there now, or the whole file if
+  it's new, with every character outside plain ASCII marked. Binaries show their kind,
+  size and hash.
+- **--mode / --owner:** by default an existing file keeps its mode and owner, and a new
+  one gets `644` and `root:root`. On the flash drive (`/boot`) neither applies.
+- **If DST changed** between the user's review and the approval, nothing is written
+  (exit code 6). Declare it again.
+- There's no backup of the file it replaces. If you need one, declare it first (for
+  example `customs run -- cp -a FILE FILE.bak`).
 
 ## Waiting
 
@@ -50,4 +70,6 @@ decided by then, it prints the declaration's ID and exits with 4: run
 
 - Declare few, clear commands. Each one costs the user a decision.
 - Read before you change. Say in `--why` what a change does.
-- `put` and `get` (copying files) aren't available yet.
+- Put files you wrote yourself, and keep them small and readable: the user reads every
+  line of a new file and every changed line of an existing one.
+- `get` (copying files from the server) isn't available yet; use `customs run -- cat FILE`.

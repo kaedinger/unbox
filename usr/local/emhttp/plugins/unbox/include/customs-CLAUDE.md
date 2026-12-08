@@ -11,5 +11,7 @@ sandbox's server access is Customs.
 - `customs status` says whether Customs is open. If it's closed, ask the user to open it.
 - `customs run --why "<what and why>" -- <command> <args...>` runs one command on the
   server, without a shell, after the user approved it.
+- `customs put --why "<what and why>" <file> <server path>` copies one file onto the
+  server, after the user approved it (they see a diff against the file there now).
 - Declare few, clear commands, and say in `--why` what you want to find out or change.
   The user may refuse; then don't try another way.

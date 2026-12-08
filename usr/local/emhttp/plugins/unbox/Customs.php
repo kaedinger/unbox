@@ -28,8 +28,11 @@ header('Referrer-Policy: no-referrer');
 </header>
 <main>
   <section id="cu-pending"></section>
-  <h2 id="cu-done-head" hidden>Decided</h2>
-  <section id="cu-done"></section>
+  <details id="cu-history" hidden>
+    <summary><h2 id="cu-done-head">Decided</h2><button type="button" id="cu-forget-all" class="small"
+      title="Removes them from this window; /var/log/unbox-customs.log keeps the record.">Remove all</button></summary>
+    <section id="cu-done"></section>
+  </details>
 </main>
 <?php if ($ok): ?><script src="customs.js?v=<?= $v('customs.js') ?>"></script><?php endif; ?>
 </body>
