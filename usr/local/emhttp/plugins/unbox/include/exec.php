@@ -114,6 +114,14 @@ case 'customs':
     $res = customs_switch($name, $_POST['do'] ?? '');
     break;
 
+case 'customs_counts':   // open/closed and waiting, for the Unbox page (status files only, no docker)
+    require_once __DIR__ . '/customs.php';
+    $st = [];
+    foreach ((array)($_POST['names'] ?? []) as $nm)
+        if (unbox_valid_name($nm)) $st[$nm] = ['open' => customs_is_open($nm), 'pending' => customs_status($nm)['pending']];
+    echo json_encode(['ok' => true, 'status' => $st]);
+    exit;
+
 case 'customs_list':
     require_once __DIR__ . '/customs.php';
     echo json_encode(customs_list($name), JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
@@ -128,6 +136,30 @@ case 'customs_file':
     require_once __DIR__ . '/customs.php';
     echo json_encode(customs_file_view($_POST['path'] ?? ''), JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
     exit;
+
+case 'customs_cmds':
+    require_once __DIR__ . '/customs.php';
+    if (($_POST['release'] ?? '') === '1') customs_cmds_hold(false);   // Reload: the user keeps the saved version
+    [, $errors, $text] = customs_cmds();
+    echo json_encode(['ok' => true, 'text' => $text, 'errors' => $errors, 'file' => CUSTOMS_CMDS, 'saved' => is_file(CUSTOMS_CMDS),
+                      'held' => customs_cmds_hold()],
+                     JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    exit;
+
+case 'customs_cmds_save':
+    require_once __DIR__ . '/customs.php';
+    $res = customs_cmds_save($_POST['text'] ?? '');
+    break;
+
+case 'customs_approved':
+    require_once __DIR__ . '/customs.php';
+    echo json_encode(customs_approved_list($name), JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    exit;
+
+case 'customs_approved_remove':
+    require_once __DIR__ . '/customs.php';
+    $res = customs_approved_remove($name, (string)($_POST['key'] ?? ''));
+    break;
 
 case 'customs_forget':
     require_once __DIR__ . '/customs.php';

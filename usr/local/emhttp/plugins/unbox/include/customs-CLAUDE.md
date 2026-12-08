@@ -15,5 +15,7 @@ sandbox's server access is Customs.
   server, after the user approved it (they see a diff against the file there now).
 - `customs get --why "<what and why>" <server path> <path here>` copies a file or a
   folder from the server into the sandbox, after the user approved it.
+- `customs list` shows the user's custom commands (`customs NAME key=value ...`); prefer
+  them where they fit. `customs batch` declares several things at once.
 - Declare few, clear commands, and say in `--why` what you want to find out or change.
   The user may refuse; then don't try another way.

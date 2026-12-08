@@ -20,6 +20,7 @@
  */
 
 require_once __DIR__ . '/lib.php';
+require_once __DIR__ . '/customs-commands.php';
 // the server's timezone for the log, also when run from the command line (as local_prepend.php does)
 date_default_timezone_set(substr((string)@readlink('/etc/localtime'), 20) ?: 'UTC');
 
@@ -165,8 +166,7 @@ function customs_switch($name, $do) {
                 ? ['state' => 'refused', 'note' => 'Customs was closed.', 'decided' => time()] + $s : null);
             if (($st['note'] ?? '') === 'Customs was closed.' && ($st['answered'] ?? 0) === 0) {
                 customs_drop_file($name, $id);
-                customs_answer($name, $id, ['status' => 'refused', 'note' => 'Customs was closed.']);
-                customs_state($name, $id, fn($s) => ['answered' => time()] + $s);
+                customs_reply($name, $id, ['status' => 'refused', 'note' => 'Customs was closed.']);
             }
         }
         customs_deliver($name, 'closed');
@@ -184,6 +184,7 @@ function customs_deliver($name, $state) {
         $files['.customs/customs']   = [file_get_contents(__DIR__ . '/customs-helper.sh'), 0755];
         $files['.customs/README.md'] = [file_get_contents(__DIR__ . '/customs-README.md'), 0644];
         $files['.local/bin/customs'] = [file_get_contents(__DIR__ . '/customs-helper.sh'), 0755];
+        $files['.customs/COMMANDS.md'] = [customs_commands_md($name), 0644];
     }
     $r = customs_put($name, $files, ['.customs' => 0700, '.customs/in' => 0700, '.customs/out' => 0700]);
     if ($r[0] && $state === 'open')
@@ -260,8 +261,17 @@ function customs_poll($name) {
             elseif (filesize($f) > CUSTOMS_MAX_REQ) $err = 'The declaration is larger than 256 KB.';
             elseif ($pending >= CUSTOMS_MAX_PENDING) $err = 'Too many declarations are waiting (20); wait for the user.';
             $req = $err ? null : customs_validate(json_decode((string)file_get_contents($f), true), $err);
-            if (customs_take($name, $id, $req, $err)) $pending++;
-            $acks[".customs/out/$id.ack"] = ["received\n", 0600];
+            if ($req && $req['type'] === 'batch') {
+                if (strlen($id) > 44) $err = 'The id is too long for a batch.';
+                elseif ($pending + count($req['items']) > CUSTOMS_MAX_PENDING) $err = 'Too many declarations would wait (20); wait for the user.';
+                if ($err) customs_take($name, $id, null, $err);
+                else foreach ($req['items'] as $i => $one)
+                    if (customs_take($name, "$id-" . ($i + 1), $one, null,
+                                     ['batch' => $id, 'n' => $i + 1, 'of' => count($req['items']), 'batch_why' => $req['why']])) $pending++;
+            } elseif (customs_take($name, $id, $req, $err)) $pending++;
+            // "auto": approved in advance, nobody is asked
+            $auto = !empty(customs_state($name, $id)['auto']);
+            $acks[".customs/out/$id.ack"] = [$auto ? "auto\n" : "received\n", 0600];
         }
         if ($acks) customs_put($name, $acks);
         if ($pending > 0 && count($acks)) customs_notify($name, $pending);
@@ -270,20 +280,24 @@ function customs_poll($name) {
     }
 }
 
-// Stages one declaration for the user. One that can't work is answered right away and
-// never reaches the user. Returns whether it waits for the user.
-function customs_take($name, $id, $req, $err) {
+// Stages one declaration for the user ($batch: its place in a batch). One that can't work
+// is answered right away and never reaches the user; a custom command with "auto" and an
+// always-approved run start right away. Returns whether it waits for the user.
+function customs_take($name, $id, $req, $err, ?array $batch = null) {
     $dir = customs_stage($name, $id);
     @mkdir(CUSTOMS_STAGE . "/$name", 0700, true);
     if (!@mkdir($dir, 0700)) return false;
-    $invalid = function ($err) use ($name, $id, $dir) {
+    $batch ??= [];
+    $invalid = function ($err) use ($name, $id, $dir, $batch) {
         customs_drop_file($name, $id);
-        customs_write("$dir/state.json", ['state' => 'invalid', 'message' => $err, 'at' => time(), 'answered' => time()]);
-        customs_answer($name, $id, ['status' => 'invalid', 'message' => $err]);
+        customs_write("$dir/state.json", ['state' => 'invalid', 'message' => $err, 'at' => time(), 'answered' => 0] + $batch);
         customs_log($name, $id, 'invalid', ['message' => $err]);
+        customs_reply($name, $id, ['status' => 'invalid', 'message' => $err]);
         return false;
     };
     if ($err) return $invalid($err);
+    if ($batch) $req['batch_why'] = $batch['batch_why'];
+    $auto = null;
     if ($req['type'] === 'put') {
         // the snapshot: the file is fetched now, and only this copy is ever shown or written
         $err = customs_fetch($name, $req['src'], "$dir/file");
@@ -297,14 +311,42 @@ function customs_take($name, $id, $req, $err) {
         if ($err) return $invalid($err . ' Nothing was copied.');
         $log = ['src' => $req['src'], 'real' => $req['view']['real'], 'dst' => $req['dst'], 'bytes' => $req['view']['size'],
                 'entries' => $req['view']['count'], 'sensitive' => count($req['view']['sensitive'])];
+    } elseif ($req['type'] === 'cmd') {
+        [$err, $req] = customs_cmd_expand($name, $req);
+        if ($err) return $invalid($err);
+        $req['view'] = ['steps' => array_map('customs_view', $req['steps'])];
+        $log = ['name' => $req['name'], 'values' => $req['values'], 'steps' => array_column($req['steps'], 'argv'),
+                'programs' => array_column($req['view']['steps'], 'sha256', 'real')];
+        if ($req['auto']) {
+            if (customs_cmds_hold()) $req['view']['held'] = true;   // a failed save: ask anyway
+            else $auto = 'custom';
+        }
     } else {
         $req['view'] = customs_view($req);
         $log = ['argv' => $req['argv'], 'cwd' => $req['cwd'], 'program' => $req['view']['real'], 'sha256' => $req['view']['sha256']];
+        if (customs_approved_match($name, $req)) $auto = 'always';
     }
     customs_write("$dir/request.json", $req);
-    customs_write("$dir/state.json", ['state' => 'pending', 'at' => time(), 'answered' => 0]);
-    customs_log($name, $id, 'declared', ['type' => $req['type'], 'why' => $req['why']] + $log);
-    return true;
+    customs_write("$dir/state.json", ['state' => 'pending', 'at' => time(), 'answered' => 0] + $batch);
+    customs_log($name, $id, 'declared', ['type' => $req['type'], 'why' => $req['why']] + $batch + $log);
+    if (!$auto) return true;
+    // approved without a click: by the custom command's "auto", or as always approved
+    customs_state($name, $id, fn($s) => ['state' => 'approved', 'auto' => $auto, 'note' => '', 'decided' => time()] + $s);
+    customs_log($name, $id, $auto === 'custom' ? 'auto-approved' : 'always-approved-run');
+    customs_start_run($name, $id);
+    return false;
+}
+
+function customs_start_run($name, $id) {
+    exec('setsid php ' . escapeshellarg(__FILE__) . ' run ' . escapeshellarg($name) . ' ' . escapeshellarg($id) . ' >/dev/null 2>&1 &');
+}
+
+// Answers one declaration: on its own, or, in a batch, together with the others once all
+// of them are decided.
+function customs_reply($name, $id, array $res) {
+    $st = customs_state($name, $id);
+    if (!empty($st['batch'])) { customs_batch_reply($name, $st['batch']); return; }
+    if (customs_answer($name, $id, $res)) customs_state($name, $id, fn($s) => ['answered' => time()] + $s);
 }
 
 // Copies one regular file out of the sandbox (docker cp, so a symlink stays a symlink and
@@ -344,6 +386,8 @@ function customs_cleanup($name) {
             && time() - ($st['at'] ?? 0) > CUSTOMS_KEEP)
             unbox_sh('rm -rf ' . escapeshellarg($d));
     }
+    foreach (glob(CUSTOMS_STAGE . "/$name/.*.answered", GLOB_ONLYDIR) ?: [] as $d)
+        if (time() - filemtime($d) > CUSTOMS_KEEP) @rmdir($d);
 }
 
 // ---------- declarations ----------
@@ -353,9 +397,30 @@ function customs_cleanup($name) {
 function customs_validate($j, &$err) {
     if (!is_array($j)) { $err = 'The declaration is not valid JSON.'; return null; }
     $type = $j['type'] ?? '';
-    if (!in_array($type, ['run', 'put', 'get'], true)) { $err = "Unknown type \"" . (is_string($type) ? substr($type, 0, 20) : '?') . "\"; this Customs knows: run, put, get."; return null; }
+    if (!in_array($type, ['run', 'put', 'get', 'cmd', 'batch'], true)) { $err = "Unknown type \"" . (is_string($type) ? substr($type, 0, 20) : '?') . "\"; this Customs knows: run, put, get, cmd, batch."; return null; }
     $why = $j['why'] ?? '';
     if (!is_string($why) || strlen($why) > 4000) { $err = 'why must be a text of at most 4000 bytes.'; return null; }
+    if ($type === 'batch') {
+        $items = $j['items'] ?? null;
+        if (!is_array($items) || !array_is_list($items) || !$items || count($items) > CUSTOMS_MAX_BATCH) { $err = 'A batch needs 1 to ' . CUSTOMS_MAX_BATCH . ' declarations.'; return null; }
+        $out = [];
+        foreach ($items as $i => $it) {
+            if (($it['type'] ?? '') === 'batch') { $err = 'A batch can\'t hold a batch.'; return null; }
+            $one = customs_validate($it, $e);
+            if (!$one) { $err = 'Declaration ' . ($i + 1) . " of the batch: $e"; return null; }
+            $out[] = $one;
+        }
+        return ['type' => 'batch', 'items' => $out, 'why' => $why];
+    }
+    if ($type === 'cmd') {
+        $cn = $j['name'] ?? null;
+        $args = $j['args'] ?? [];
+        if (!is_string($cn) || !preg_match('/^[a-z][a-z0-9-]{0,31}$/', $cn)) { $err = 'name must be a custom command\'s name.'; return null; }
+        if (!is_array($args) || ($args && array_is_list($args))) { $err = 'args must be an object of name: value.'; return null; }
+        foreach ($args as $k => $v)
+            if (!preg_match('/^[a-z][a-z0-9_]{0,31}$/', (string)$k) || !is_string($v) || strlen($v) > 4096) { $err = 'args must be names with texts of at most 4096 bytes.'; return null; }
+        return ['type' => 'cmd', 'name' => $cn, 'args' => $args, 'why' => $why];
+    }
     if ($type === 'get') {
         $src = $j['src'] ?? null;
         $dst = $j['dst'] ?? null;
@@ -741,11 +806,12 @@ function customs_list($name) {
         $item = customs_item_read($name, basename($d));
         if (!$item) continue;
         foreach (['script', 'text', 'diff', 'archive', 'entries', 'members'] as $k) unset($item['request']['view'][$k]);
+        foreach ($item['request']['view']['steps'] ?? [] as $i => $s) unset($item['request']['view']['steps'][$i]['script']);
         if (isset($item['result'])) unset($item['result']['stdout'], $item['result']['stderr']);
         $items[] = $item;
     }
     usort($items, fn($a, $b) => ($a['state']['at'] ?? 0) <=> ($b['state']['at'] ?? 0));
-    return ['ok' => true, 'name' => $name] + customs_status($name) + ['items' => $items];
+    return ['ok' => true, 'name' => $name] + customs_status($name) + ['held' => customs_cmds_hold(), 'items' => $items];
 }
 
 function customs_item_read($name, $id) {
@@ -788,23 +854,33 @@ function customs_drop_file($name, $id) {
 function customs_decide($name, $id, $decision, $note) {
     if (!customs_sandbox($name)) return [false, "$name is not a sandbox."];
     if (!is_string($id) || !preg_match(CUSTOMS_ID, $id) || !is_dir(customs_stage($name, $id))) return [false, 'Unknown declaration.'];
-    if (!in_array($decision, ['approve', 'refuse'], true)) return [false, 'Unknown decision.'];
+    // always: approve, and from now on run exactly this without a click (run only)
+    // auto: approve, and set "auto" for this custom command (cmd only)
+    if (!in_array($decision, ['approve', 'refuse', 'always', 'auto'], true)) return [false, 'Unknown decision.'];
+    $req = customs_read(customs_stage($name, $id) . '/request.json');
+    if ($decision === 'always' && ($req['type'] ?? '') !== 'run') return [false, 'Only a run can be always approved.'];
+    if ($decision === 'auto') {
+        if (($req['type'] ?? '') !== 'cmd') return [false, 'Only a custom command can be set to "auto".'];
+        [$ok, $msg] = customs_cmd_set_auto($req['name']);
+        if (!$ok) return [false, $msg];
+    }
     $note = mb_substr(trim((string)$note), 0, 2000);
     $was = null;
     customs_state($name, $id, function ($s) use ($decision, $note, &$was) {
         $was = $s['state'];
         if ($s['state'] !== 'pending') return null;
-        return ['state' => $decision === 'approve' ? 'approved' : 'refused', 'note' => $note, 'decided' => time()] + $s;
+        return ['state' => $decision === 'refuse' ? 'refused' : 'approved', 'note' => $note, 'decided' => time()]
+            + ($decision === 'always' ? ['always' => true] : []) + $s;
     });
     if ($was !== 'pending') return [false, "This declaration is already $was."];
-    customs_log($name, $id, $decision === 'approve' ? 'approved' : 'refused', $note !== '' ? ['note' => $note] : []);
-    if ($decision === 'approve') {
-        exec('setsid php ' . escapeshellarg(__FILE__) . ' run ' . escapeshellarg($name) . ' ' . escapeshellarg($id) . ' >/dev/null 2>&1 &');
-        return [true, 'Approved.'];
+    customs_log($name, $id, $decision === 'refuse' ? 'refused' : 'approved', $note !== '' ? ['note' => $note] : []);
+    if ($decision !== 'refuse') {
+        if ($decision === 'always') customs_approved_add($name, $req, $id);
+        customs_start_run($name, $id);
+        return [true, ['always' => 'Approved, and from now on always.', 'auto' => "Approved; {$req['name']} runs without asking from now on."][$decision] ?? 'Approved.'];
     }
     customs_drop_file($name, $id);
-    if (customs_answer($name, $id, ['status' => 'refused', 'note' => $note]))
-        customs_state($name, $id, fn($s) => ['answered' => time()] + $s);
+    customs_reply($name, $id, ['status' => 'refused', 'note' => $note]);
     return [true, 'Refused.'];
 }
 
@@ -824,6 +900,7 @@ function customs_run($name, $id) {
     $res = match ($req['type']) {
         'put' => customs_exec_put($req, "$dir/file"),
         'get' => customs_exec_get($name, $id, $req, "$dir/get.tar"),
+        'cmd' => customs_exec_cmd($req),
         default => customs_exec($req),
     };
     customs_drop_file($name, $id);
@@ -832,7 +909,7 @@ function customs_run($name, $id) {
     customs_log($name, $id, $res['status'], ['exit' => $res['exit'] ?? null, 'seconds' => $res['seconds'] ?? null,
         'stdout_bytes' => $res['stdout_bytes'] ?? 0, 'stderr_bytes' => $res['stderr_bytes'] ?? 0,
         'message' => $res['message'] ?? null]);
-    if (customs_answer($name, $id, $res)) customs_state($name, $id, fn($s) => ['answered' => time()] + $s);
+    customs_reply($name, $id, $res);
 }
 
 // Writes an approved "put" exactly as shown: the snapshot (same hash), to the same place,

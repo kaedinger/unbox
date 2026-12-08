@@ -210,7 +210,7 @@ $js = [
     <?php $cu = customs_status($b['name']); ?>
     <div class="ub-line ub-cu">
       <span class="ub-lbl" onclick="ubHelp(this)">Customs:</span>
-      <span class="<?= $cu['pending'] ? 'ub-cu-wait' : ($cu['open'] ? 'ub-cu-open' : '') ?>"><?=
+      <span data-name="<?=$n?>" class="ub-cu-state <?= $cu['pending'] ? 'ub-cu-wait' : ($cu['open'] ? 'ub-cu-open' : '') ?>"><?=
         $cu['open'] ? 'open' : 'closed' ?><?= $cu['pending'] ? ' · ' . $cu['pending'] . ' to declare' : '' ?></span>
       <input type="button" class="ub-right ub-btn" value="Window" onclick="ubCustomsWin('<?=$n?>')">
       <input type="button" class="ub-btn" value="<?= $cu['open'] ? 'Close' : 'Open' ?>"
@@ -936,6 +936,21 @@ $js = [
     if (!w) say('Pop-up blocked', 'Allow pop-ups for this page and try again.', false); else w.focus();
   };
   // opening also opens the window: on the click itself, or pop-up blockers stop it
+  // the "N to declare" next to each Customs line, kept current
+  function customsShow(r) {
+    $('.ub-cu-state').each(function () {
+      var s = r.status[$(this).attr('data-name')];
+      if (!s) return;
+      $(this).text((s.open ? 'open' : 'closed') + (s.pending ? ' · ' + s.pending + ' to declare' : ''))
+        .toggleClass('ub-cu-wait', s.pending > 0).toggleClass('ub-cu-open', s.open && !s.pending);
+    });
+  }
+  if ($('.ub-cu-state').length) setInterval(function () {
+    if (document.hidden) return;
+    var names = $('.ub-cu-state').map(function () { return $(this).attr('data-name'); }).get();
+    $.post(EXEC, { action: 'customs_counts', names: names }, null, 'json').done(function (r) { if (r.ok) customsShow(r); });
+  }, 5000);
+
   window.ubCustoms = function (name, act) {
     var w = act === 'open' ? window.open('', 'unbox-customs-' + name, 'width=1100,height=800') : null;
     post({ action: 'customs', name: name, do: act }, function (r) {

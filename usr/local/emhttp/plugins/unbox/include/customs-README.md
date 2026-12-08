@@ -11,6 +11,9 @@ the server. Nothing runs until the user approves it.
     customs run [--why TEXT] [--cwd DIR] [--timeout SECONDS] -- COMMAND [ARGS...]
     customs put [--why TEXT] [--mode 644] [--owner USER:GROUP] SRC DST
     customs get [--why TEXT] SRC DST
+    customs NAME [--why TEXT] key=value ...      (a custom command, see customs list)
+    customs batch [--why TEXT] < LINES
+    customs list
     customs wait ID
     customs help
 
@@ -66,19 +69,54 @@ output and exits with its exit code.
 - **DST** is where it goes in the sandbox, like `mv`: into DST if that's a folder,
   otherwise as DST. Files arrive as your own user, without setuid bits.
 
+## Custom commands
+
+The user's own commands for this server: `customs list` shows them (from
+`~/.customs/COMMANDS.md`), with their parameters and the steps they run. Call one by
+name with `key=value` parameters. Each value is checked against its type (a number in a
+range, one of a list, a text, a file in a folder, a path under a prefix) and fills only
+its place in the steps. Some run without asking; the list says which. The output comes
+per step. If you keep declaring the same thing, suggest a custom command to the user.
+
+## Batches
+
+`customs batch` declares several things at once, one per line on stdin, each a JSON
+list of what you'd give `customs`:
+
+    customs batch --why "Check both disks" <<'EOF'
+    ["run", "--", "smartctl", "-H", "/dev/sda"]
+    ["run", "--", "smartctl", "-H", "/dev/sdb"]
+    ["tail-log", "file=syslog", "lines=50"]
+    EOF
+
+The user still decides each one on its own. The answer comes once all are decided: each
+part under a heading `== N/M`, in order. The exit code is the first one that isn't 0.
+After a batch the user may turn it into a custom command; `customs list` then shows it.
+
+## Approved for good
+
+The user can approve a `run` for good. From then on exactly that command (same
+arguments, folder, program, and the same content of every file it names) runs without
+waiting. Any difference and the user is asked again.
+
 ## Waiting
 
 `customs run` waits up to 110 seconds (set `CUSTOMS_WAIT` for longer; your Bash tool
 stops commands after 2 minutes unless you give it a longer timeout). If the user hasn't
 decided by then, it prints the declaration's ID and exits with 4: run
 `customs wait ID` to keep waiting. A declaration stays valid until the user decides.
+`customs wait` on a declaration whose answer was already printed (or that was never
+declared here) exits with 2 at once.
+
+Customs checks a declaration (values, paths, custom command names) when it receives it,
+so only while it's open. While it's closed, everything gets exit code 3, also mistakes.
 
 ## Exit codes
 
 | code | meaning |
 |---|---|
 | the command's | it ran (124: stopped after the timeout) |
-| 2 | wrong usage |
+| 2 | wrong usage, or Customs didn't take the declaration (a value, a path, a name; the message says why) |
 | 3 | Customs is closed: ask the user to open it in Unbox |
 | 4 | still waiting: `customs wait ID` |
 | 5 | the user refused it (their note, if any, is printed) |

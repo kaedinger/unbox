@@ -11,6 +11,7 @@
   // list leaves them out.
   var full = {}, loading = {};
   var openIds = {};   // history lines the user opened
+  var cmdsLoaded = '';   // the custom commands as last loaded into the editor
 
   function post(data) {
     var p = new URLSearchParams(data);
@@ -137,27 +138,31 @@
     head.appendChild(el('span', 'badge', req.type || st.state));
     head.appendChild(el('span', 'card-id', item.id));
     head.appendChild(el('span', 'card-time', when(st.at)));
-    if (!pending) head.appendChild(el('span', 'card-state st-' + st.state, stateText(item)));
+    if (!pending) head.appendChild(el('span', 'card-state st-' + st.state, stateLine(item)));
     c.appendChild(head);
     var flagBox = el('div', 'flags');
     c.appendChild(flagBox);
 
+    if (st.batch) c.appendChild(el('p', 'batchline', 'Part ' + st.n + ' of ' + st.of + ' of a batch: each part is decided on its own.'));
+    if (st.auto) c.appendChild(el('p', 'autoline', st.auto === 'custom'
+      ? 'Approved in advance: your custom command says "auto".' : 'Approved in advance: you approved exactly this for good.'));
     if (st.state === 'invalid') { c.appendChild(el('p', 'msg', st.message)); return c; }
     if (pending && !src) { c.appendChild(el('p', 'muted', 'Loading the declaration\u2026')); return c; }
 
     var why = el('div', 'why');
     why.appendChild(el('div', 'label', 'Claude says'));
+    if (req.batch_why) why.appendChild(textBlock('why-text', 'About the batch: ' + req.batch_why, flags));
     why.appendChild(req.why ? textBlock('why-text', req.why, flags) : el('p', 'muted', '(no reason given)'));
     c.appendChild(why);
 
-    var bodyOf = { put: putBody, get: getBody }[req.type] || runBody;
+    var bodyOf = { put: putBody, get: getBody, cmd: cmdBody }[req.type] || runBody;
     c.appendChild(bodyOf(item, req, view, pending, flags));
 
     if (flags.tokens) flags.list.unshift(plural(flags.tokens, 'character') + ' outside plain ASCII'
       + (flags.bidi ? ', ' + flags.bidi + ' of them changing the text direction' : '') + ': shown as \u27E6tokens\u27E7.');
     flags.list.forEach(function (f) { flagBox.appendChild(el('div', 'flag', f)); });
 
-    if (pending) c.appendChild(actions(item, flags.list.length > 0, flags.stop));
+    if (pending) c.appendChild(actions(item, flags.list.length > 0, flags.stop, req));
     else c.appendChild(outcome(item));
     return c;
   }
@@ -174,7 +179,35 @@
     return facts;
   }
 
-  function runBody(item, req, view, pending, flags) {
+  // A custom command: its values, then every step expanded as a run shows it.
+  function cmdBody(item, req, view, pending, flags) {
+    var box = el('div', 'run');
+    var head = el('div', 'label');
+    head.appendChild(mixed(['Your custom command ', req.name, ': ', req.about || ''])[0]);
+    box.appendChild(head);
+    if (view.held) box.appendChild(el('p', 'msg bad', 'It has "auto", but asks: a save of the custom commands failed. '
+      + 'Save them or press Reload to end that.'));
+    var facts = factList();
+    Object.keys(req.values || {}).forEach(function (k) {
+      var v = vis(req.values[k]);
+      flags.tokens += v[1];
+      flags.bidi += v[2];
+      facts.add(k, req.values[k]);
+    });
+    if (!Object.keys(req.values || {}).length) facts.add('values', '(none)');
+    box.appendChild(facts);
+    (req.steps || []).forEach(function (s, i) {
+      var sb = el('div', 'step');
+      sb.appendChild(el('div', 'step-head', 'Step ' + (i + 1) + ' of ' + req.steps.length
+        + (s.continue ? ' (the next one runs even if this fails)' : '')));
+      sb.appendChild(runBody(item, s, (view.steps || [])[i] || {}, pending, flags, i));
+      box.appendChild(sb);
+    });
+    return box;
+  }
+
+  // step: the step of a custom command this is (its script is found there)
+  function runBody(item, req, view, pending, flags, step) {
     var run = el('div', 'run');
     run.appendChild(el('div', 'label', 'Runs as root on the server'));
     var argv = req.argv || [];
@@ -211,7 +244,9 @@
       run.appendChild(sc);
     } else if (!pending && view.real) {
       run.appendChild(lazy('The program, if it was a script', item, function (it) {
-        var s = ((it.request || {}).view || {}).script;
+        var v = (it.request || {}).view || {};
+        if (step !== undefined) v = (v.steps || [])[step] || {};
+        var s = v.script;
         return s ? textBlock('script-text', s) : el('p', 'muted', 'Not a script.');
       }));
     }
@@ -399,12 +434,19 @@
     return box;
   }
 
-  // A server path from a command's arguments: its content as it is now, on request.
+  // A server path from a command's arguments: its content as it is now, on request; the
+  // same button hides it again.
   function fileLink(f) {
-    var box = el('span', 'filelink');
-    var b = el('button', 'small', 'view the ' + f.type + ' as it is now');
+    var box = el('span', 'filelink'), out = null;
+    var label = 'view the ' + f.type + ' as it is now';
+    var b = el('button', 'small', label);
     b.type = 'button';
     b.addEventListener('click', function () {
+      if (out) {
+        out.hidden = !out.hidden;
+        b.textContent = out.hidden ? label : 'hide the ' + f.type;
+        return;
+      }
       b.disabled = true;
       post({ action: 'customs_file', path: f.path }).then(function (r) {
         if (!r.ok) throw new Error(r.message);
@@ -412,12 +454,14 @@
         if (s.link) info.push('a link to ' + s.link + (r.real ? ' (' + r.real + ')' : ' (to nothing)'));
         if (r.size !== undefined) info.push(bytes(r.size) + ', ' + r.kind + ', sha256 ' + r.sha256);
         if (s.mode) info.push('mode ' + s.mode + ', owner ' + s.owner);
-        var out = el('div', 'fileview');
+        out = el('div', 'fileview');
         out.appendChild(el('p', 'muted', info.join(' \u00b7 ')));
         if (r.listing) out.appendChild(textBlock('script-text', r.listing));
         else if (r.text !== null && r.text !== undefined) out.appendChild(textBlock('script-text', r.text));
         else if (r.kind === 'text') out.appendChild(el('p', 'muted', 'Too big to show here.'));
-        box.replaceChildren(out);
+        box.appendChild(out);
+        b.disabled = false;
+        b.textContent = 'hide the ' + f.type;
       }).catch(function (e) { b.disabled = false; b.textContent = 'couldn\'t load it: ' + e.message; });
     });
     box.appendChild(b);
@@ -437,25 +481,93 @@
     return st.state;
   }
 
-  function actions(item, flagged, stop) {
+  function stateLine(item) {
+    var a = item.state.auto;
+    return stateText(item) + (a === 'custom' ? ' · auto' : a === 'always' ? ' · always approved' : '');
+  }
+
+  function actions(item, flagged, stop, req) {
     var box = el('div', 'actions');
     var note = el('textarea', 'note');
     note.placeholder = 'Why not? A short reason, sent with a refusal, helps Claude adjust instead of retrying.';
     note.rows = 2;
     note.dataset.id = item.id;
     var ok = el('button', 'approve', 'Approve'), no = el('button', 'refuse', 'Refuse');
-    var armed = !flagged;
+    var always = el('button', 'always', 'Always approve');
+    always.title = 'Approve, and from now on run exactly this without asking: the same arguments, folder and program, '
+      + 'and every file it names unchanged.';
+    var armed = !flagged, armedAlways = !flagged;
     ok.addEventListener('click', function () {
       if (!armed) { armed = true; ok.textContent = 'Approve anyway'; ok.classList.add('armed'); return; }
       decide(item.id, 'approve', '', box);
+    });
+    always.addEventListener('click', function () {
+      if (!armedAlways) { armedAlways = true; always.textContent = 'Always approve anyway'; always.classList.add('armed'); return; }
+      var files = (req.view || {}).files || [];
+      if (!files.length) { decide(item.id, 'always', '', box); return; }
+      box.appendChild(alwaysChoice(item, req, files, box));
+      always.disabled = true;
+    });
+    // A custom command: approve, and set "auto" for it (every value its parameters allow)
+    var auto = el('button', 'always', 'Always approve this command');
+    auto.title = 'Approve, and set "auto": true for ' + req.name + ' in the custom commands: '
+      + 'it then runs without asking, with any values its parameters allow.';
+    auto.addEventListener('click', function () {
+      if (!armedAlways) { armedAlways = true; auto.textContent = 'Always approve anyway'; auto.classList.add('armed'); return; }
+      if (document.getElementById('cu-cmds-text').value !== cmdsLoaded) {
+        alert('The custom commands have unsaved changes. Save or reload them first.');
+        return;
+      }
+      if (!confirm('Set "auto": true for ' + req.name + '?\n\nFrom now on it runs without asking, with any values '
+        + 'its parameters allow, in every sandbox it\'s for. Remove "auto" in Custom commands to undo.')) return;
+      decide(item.id, 'auto', '', box);
     });
     no.addEventListener('click', function () { decide(item.id, 'refuse', note.value, box); });
     box.appendChild(note);
     var row = el('div', 'buttons');
     if (!stop) row.appendChild(ok);
+    if (!stop && req.type === 'run') row.appendChild(always);
+    if (!stop && req.type === 'cmd' && req.name && !req.auto) row.appendChild(auto);
     row.appendChild(no);
     box.appendChild(row);
     return box;
+  }
+
+  // Always approve, when the command names files: exactly these files, or a custom command.
+  function alwaysChoice(item, req, files, box) {
+    var q = el('div', 'choice');
+    var p = el('p', '', 'This command names ' + plural(files.length, 'path') + ': ');
+    p.appendChild(mixed([files.map(function (f) { return f.path; }).join(', ')])[0]);
+    q.appendChild(p);
+    var exact = el('button', 'approve', 'Exactly this, with these files as they are now');
+    exact.title = 'Runs without asking as long as the command, the program and these files are unchanged. '
+      + 'If a file changes, Customs asks again. Folders are pinned by their path only.';
+    var custom = el('button', 'refuse', 'A custom command that allows changing contents');
+    custom.title = 'Opens a custom command made from this one (the paths as parameters) to edit and save. '
+      + 'This declaration stays waiting.';
+    var cancel = el('button', 'refuse', 'Cancel');
+    exact.addEventListener('click', function () { decide(item.id, 'always', '', box); });
+    custom.addEventListener('click', function () { addCommand(commandFromRun(req, files), 'my-command'); q.remove(); });
+    cancel.addEventListener('click', function () { q.remove(); box.querySelector('.always').disabled = false; });
+    q.appendChild(el('p', 'muted', 'Files a program reads without them being named (its own config, a Makefile) aren\'t pinned.'));
+    var row = el('div', 'buttons');
+    row.appendChild(exact);
+    row.appendChild(custom);
+    row.appendChild(cancel);
+    q.appendChild(row);
+    return q;
+  }
+
+  // A custom command from a run: every named path becomes a parameter.
+  function commandFromRun(req, files) {
+    var params = {}, argv = (req.argv || []).slice();
+    files.forEach(function (f, n) {
+      var pn = 'path' + (n + 1), dir = f.path.replace(/\/[^\/]*$/, '') || '/';
+      params[pn] = f.type === 'folder' ? { type: 'path', prefixes: [f.path] } : { type: 'file', dir: dir };
+      argv[f.i] = '{' + pn + '}';
+    });
+    var step = req.cwd && req.cwd !== '/root' ? { argv: argv, cwd: req.cwd } : argv;
+    return { about: req.why || 'Made from: ' + (req.argv || []).join(' '), params: params, steps: [step], auto: false, sandboxes: [NAME] };
   }
 
   function outcome(item) {
@@ -482,11 +594,13 @@
     var req = item.request || {}, st = item.state;
     var d = el('details', 'hist');
     var sum = el('summary', 'hist-line');
-    sum.appendChild(el('span', 'card-state st-' + st.state, stateText(item)));
+    sum.appendChild(el('span', 'card-state st-' + st.state, stateLine(item)));
     sum.appendChild(el('span', 'badge', req.type || ''));
     var what = el('span', 'hist-what');
     what.appendChild(mixed(st.state === 'invalid' ? [st.message || '']
-      : req.type === 'put' ? [req.src, ARROW, req.dst] : [(req.argv || []).map(quote).join(' ')])[0]);
+      : req.type === 'put' || req.type === 'get' ? [req.src, ARROW, req.dst]
+      : req.type === 'cmd' ? [req.name + ' ' + Object.keys(req.values || {}).map(function (k) { return k + '=' + req.values[k]; }).join(' ')]
+      : [(req.argv || []).map(quote).join(' ')])[0]);
     sum.appendChild(what);
     sum.appendChild(el('span', 'card-time', when(st.at)));
     var rm = el('button', 'small', 'Remove');
@@ -524,6 +638,8 @@
       .then(function () {
         lastSig = '';
         refresh();
+        if (decision === 'always') loadAlways();
+        if (decision === 'auto') loadCmds();
         window.scrollTo(0, 0);   // the next declaration waits at the top
       });
   }
@@ -535,6 +651,7 @@
     status.textContent = (d.open ? 'Open' : 'Closed') + ' \u00B7 '
       + (pend.length ? pend.length + ' to declare' : 'nothing to declare');
     status.className = d.open ? 'open' : 'closed';
+    document.getElementById('cu-cmds-held').hidden = !d.held;
     document.title = 'Unbox Customs - ' + NAME + ': ' + (pend.length ? pend.length + ' to declare' : 'nothing to declare');
 
     pend.forEach(function (i) {
@@ -550,11 +667,134 @@
     P.replaceChildren();
     D.replaceChildren();
     if (!pend.length) P.appendChild(el('p', 'empty', d.open ? 'Nothing to declare.' : 'Customs is closed. Open it in Unbox.'));
-    pend.forEach(function (i) { P.appendChild(card(i, true)); });
+    // an offer goes where its batch's cards were, among the waiting ones (oldest first)
+    var offers = batchOffers(d.items);
+    pend.forEach(function (i) {
+      while (offers.length && offers[0].at <= i.state.at) P.appendChild(offers.shift().node);
+      P.appendChild(card(i, true));
+    });
+    offers.forEach(function (o) { P.appendChild(o.node); });
     done.forEach(function (i) { D.appendChild(historyRow(i)); });
     document.getElementById('cu-history').hidden = !done.length;
     document.getElementById('cu-done-head').textContent = 'Decided (' + done.length + ')';
     document.querySelectorAll('textarea.note').forEach(function (t) { if (notes[t.dataset.id]) t.value = notes[t.dataset.id]; });
+  }
+
+  // A batch of runs, all approved and done: an offer to make it a custom command, with
+  // the time of the batch. [{at, node}], oldest first.
+  function batchOffers(items) {
+    var batches = {}, out = [];
+    items.forEach(function (i) { var b = i.state.batch; if (b) (batches[b] = batches[b] || []).push(i); });
+    Object.keys(batches).forEach(function (b) {
+      var m = batches[b].sort(function (x, y) { return x.state.n - y.state.n; });
+      if (m.length !== m[0].state.of || localStorage.getItem('unbox-customs-offer-' + b)) return;
+      if (!m.every(function (i) { return i.state.state === 'done' && (i.request || {}).type === 'run'; })) return;
+      var box = el('div', 'offer');
+      box.appendChild(el('span', '', 'A batch of ' + m.length + ' commands, all approved. If Claude will need it again: '));
+      var make = el('button', 'small', 'Make a custom command of this');
+      var not = el('button', 'small', 'Not now');
+      function done() { localStorage.setItem('unbox-customs-offer-' + b, '1'); box.remove(); }
+      make.addEventListener('click', function () {
+        var req0 = m[0].request || {};
+        addCommand({ about: req0.batch_why || 'Made from a batch', steps: m.map(function (i) {
+          var r = i.request || {};
+          return r.cwd && r.cwd !== '/root' ? { argv: r.argv, cwd: r.cwd } : r.argv;
+        }), auto: false, sandboxes: [NAME] }, 'my-batch');
+        done();
+      });
+      not.addEventListener('click', done);
+      box.appendChild(make);
+      box.appendChild(not);
+      out.push({ at: m[0].state.at, node: box });
+    });
+    return out.sort(function (x, y) { return x.at - y.at; });
+  }
+
+  // ---- custom commands and the always-approved list ----
+
+  function cmdsMsg(text, bad) {
+    var m = document.getElementById('cu-cmds-msg');
+    m.textContent = text;
+    m.className = bad ? 'bad' : 'muted';
+    m.hidden = !text;
+  }
+
+  // "not saved" next to the heading while the editor differs from the saved file
+  function markUnsaved() {
+    document.getElementById('cu-cmds-unsaved').hidden = document.getElementById('cu-cmds-text').value === cmdsLoaded;
+  }
+
+  // release: Reload, which also ends a hold on "auto" left by a failed save
+  function loadCmds(release) {
+    return post({ action: 'customs_cmds', release: release === true ? '1' : '' }).then(function (r) {
+      document.getElementById('cu-cmds-text').value = cmdsLoaded = r.text;
+      document.getElementById('cu-cmds-held').hidden = !r.held;
+      markUnsaved();
+      document.getElementById('cu-cmds-file').textContent = r.file + (r.saved ? '' : ' (not saved yet: these are the defaults)');
+      cmdsMsg(r.errors.length ? 'The saved file has errors, so no custom command works:\n' + r.errors.join('\n') : '', r.errors.length > 0);
+    }).catch(function (e) { cmdsMsg('Couldn\'t load them: ' + e.message, true); });
+  }
+
+  function saveCmds() {
+    post({ action: 'customs_cmds_save', text: document.getElementById('cu-cmds-text').value })
+      .then(function (r) {
+        if (!r.ok) {
+          cmdsMsg('Not saved: ' + r.message, true);
+          document.getElementById('cu-cmds-held').hidden = false;
+          return;
+        }
+        loadCmds().then(function () { if (document.getElementById('cu-cmds-msg').hidden) cmdsMsg(r.message, false); });
+      })
+      .catch(function (e) { cmdsMsg('That didn\'t work: ' + e.message, true); });
+  }
+
+  // Adds a prefilled command to the editor for the user to name, check and save.
+  function addCommand(obj, base) {
+    var ta = document.getElementById('cu-cmds-text'), j;
+    try { j = JSON.parse(ta.value || '{"commands": {}}'); } catch (e) {
+      alert('The custom commands aren\'t valid JSON at the moment; fix them first.');
+      return;
+    }
+    j.commands = j.commands || {};
+    var name = base, n = 2;
+    while (j.commands[name]) name = base + '-' + n++;
+    j.commands[name] = obj;
+    ta.value = JSON.stringify(j, null, 2);
+    markUnsaved();
+    var det = document.getElementById('cu-cmds');
+    det.open = true;
+    cmdsMsg('Added "' + name + '": rename it, check it, then save.', false);
+    det.scrollIntoView();
+    var at = ta.value.indexOf('"' + name + '"');
+    ta.focus();
+    if (at >= 0) ta.setSelectionRange(at + 1, at + 1 + name.length);
+  }
+
+  function loadAlways() {
+    post({ action: 'customs_approved' }).then(function (r) {
+      var L = document.getElementById('cu-always-list'), es = r.entries || [];
+      document.getElementById('cu-always-n').textContent = es.length;
+      L.replaceChildren();
+      if (!es.length) L.appendChild(el('p', 'muted', 'None. "Always approve" on a run card adds one.'));
+      es.forEach(function (e) {
+        var row = el('div', 'always-row');
+        var what = el('pre', 'cmdline');
+        what.appendChild(mixed([e.argv.map(quote).join(' ')])[0]);
+        row.appendChild(what);
+        var facts = factList();
+        facts.add('folder', e.cwd);
+        facts.add('program', e.program + ', sha256 ' + e.sha256);
+        e.files.forEach(function (f) { facts.add('pinned', f.path + (f.sha256 ? ', sha256 ' + f.sha256 : ' (path only)')); });
+        facts.add('since', when(e.added));
+        row.appendChild(facts);
+        var rm = el('button', 'small', 'Remove');
+        rm.addEventListener('click', function () {
+          post({ action: 'customs_approved_remove', key: e.key }).then(function (x) { if (!x.ok) alert(x.message); loadAlways(); });
+        });
+        row.appendChild(rm);
+        L.appendChild(row);
+      });
+    }).catch(function () {});
   }
 
   function refresh() {
@@ -574,6 +814,14 @@
     e.stopPropagation();
     if (confirm('Remove all decided declarations from this window? The log keeps them.')) forget({ all: '1' });
   });
+  document.getElementById('cu-cmds-save').addEventListener('click', saveCmds);
+  document.getElementById('cu-cmds-reload').addEventListener('click', function () {
+    loadCmds(true).then(function () { lastSig = ''; refresh(); });
+  });
+  document.getElementById('cu-cmds-text').addEventListener('input', markUnsaved);
+  document.getElementById('cu-always').addEventListener('toggle', loadAlways);
+  loadCmds();
+  loadAlways();
   refresh();
   setInterval(function () { if (!document.hidden) refresh(); }, 2000);
   document.addEventListener('visibilitychange', function () { if (!document.hidden) refresh(); });
