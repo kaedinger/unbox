@@ -108,6 +108,21 @@ case 'switch':
 case 'ha':
     $res = unbox_host_access($name, $_POST['ha'] ?? '');
     break;
+
+case 'customs':
+    require_once __DIR__ . '/customs.php';
+    $res = customs_switch($name, $_POST['do'] ?? '');
+    break;
+
+case 'customs_list':
+    require_once __DIR__ . '/customs.php';
+    echo json_encode(customs_list($name), JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    exit;
+
+case 'customs_decide':
+    require_once __DIR__ . '/customs.php';
+    $res = customs_decide($name, $_POST['id'] ?? '', $_POST['decision'] ?? '', $_POST['note'] ?? '');
+    break;
 }
 
 echo json_encode(['ok' => $res[0], 'message' => $res[1]]);

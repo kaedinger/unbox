@@ -2,8 +2,10 @@
 /* Unbox - settings page (Utilities > Unbox). Actions go to include/exec.php. */
 
 require_once __DIR__ . '/include/lib.php';
+require_once __DIR__ . '/include/customs.php';
 
 unbox_settle_pending();   // a sandbox added while the page was left
+customs_ensure_watchers();   // Customs stays open; a watcher that died is restarted
 $cfg    = unbox_cfg();
 $img    = unbox_image_info();
 $share  = $cfg['SHARE'] ?? '';
@@ -72,7 +74,9 @@ $js = [
 #unbox .ub-lbl { cursor: help; user-select: none; }
 #unbox .ub-ha-on { color: #e22828; font-weight: bold; }
 #unbox .ub-state { font-weight: bold; }
-#unbox .ub-big, #unbox .ub-state, #unbox .ub-ha > span { font-size: large; }
+#unbox .ub-big, #unbox .ub-state, #unbox .ub-ha > span, #unbox .ub-cu > span { font-size: large; }
+#unbox .ub-cu-open { color: #2f855a; font-weight: bold; }
+#unbox .ub-cu-wait { color: #e22828; font-weight: bold; }
 #unbox .ub-name { font-size: large; text-transform: uppercase; }
 /* wide enough for the longest label, "Install Claude" (Unraid: bold, uppercase, letter-spaced) */
 #unbox input.ub-btn { width: 150px; min-width: 150px; box-sizing: border-box; }
@@ -202,6 +206,18 @@ $js = [
       <div class="ub-help"><b>Off</b> (default): Mode: Bypass permissions; the firewall blocks the LAN and this
         server. <b>On</b>: Claude can run <code>ssh host</code> and is root on this server. Mode: Manual. Switching
         restarts Claude; the conversation continues.</div>
+    </div>
+    <?php $cu = customs_status($b['name']); ?>
+    <div class="ub-line ub-cu">
+      <span class="ub-lbl" onclick="ubHelp(this)">Customs:</span>
+      <span class="<?= $cu['pending'] ? 'ub-cu-wait' : ($cu['open'] ? 'ub-cu-open' : '') ?>"><?=
+        $cu['open'] ? 'open' : 'closed' ?><?= $cu['pending'] ? ' · ' . $cu['pending'] . ' to declare' : '' ?></span>
+      <input type="button" class="ub-right ub-btn" value="Window" onclick="ubCustomsWin('<?=$n?>')">
+      <input type="button" class="ub-btn" value="<?= $cu['open'] ? 'Close' : 'Open' ?>"
+        onclick="ubCustoms('<?=$n?>', '<?= $cu['open'] ? 'close' : 'open' ?>')">
+      <div class="ub-help"><b>Open</b>: Claude can declare commands for this server with <code>customs</code>; each
+        one waits in the Customs window until you approve or refuse it, and approved ones run as root here. Claude
+        stays in bypass mode and gets no other way to the server. <b>Closed</b>: declarations are refused.</div>
     </div>
   <?php endif; ?>
 
@@ -911,6 +927,22 @@ $js = [
             function (sure) { if (sure) removed({ action: 'remove', name: name, delete_data: '1' }); });
         }, 150);
       });
+  };
+
+  // ---------- Customs ----------
+  window.ubCustomsWin = function (name) {
+    var w = window.open('/plugins/unbox/Customs.php?name=' + encodeURIComponent(name), 'unbox-customs-' + name,
+                        'width=1100,height=800');
+    if (!w) say('Pop-up blocked', 'Allow pop-ups for this page and try again.', false); else w.focus();
+  };
+  // opening also opens the window: on the click itself, or pop-up blockers stop it
+  window.ubCustoms = function (name, act) {
+    var w = act === 'open' ? window.open('', 'unbox-customs-' + name, 'width=1100,height=800') : null;
+    post({ action: 'customs', name: name, do: act }, function (r) {
+      if (!r.ok) { if (w) w.close(); return say('Customs', r.message, false, reload); }
+      if (w) w.location = '/plugins/unbox/Customs.php?name=' + encodeURIComponent(name);
+      reload();
+    });
   };
 
   // ---------- host access, fetched per running sandbox ----------
