@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
   <!ENTITY name       "unbox">
   <!ENTITY author     "kaedinger">
-  <!ENTITY version   "2026.12.07.34736">
+  <!ENTITY version   "2026.12.08.38110">
   <!ENTITY launch     "Utilities/Unbox">
   <!ENTITY releaseURL "https://github.com/kaedinger/unbox/releases/latest/download">
   <!ENTITY pluginURL  "&releaseURL;/unbox.plg">
@@ -20,6 +20,10 @@
 >
 
 <CHANGES>
+### 2026.12.08.38110
+- fix: while host access is on, permission rules, hooks and MCP servers come only from the managed settings (Thanks Carl/@cb53359)
+- feat: a sandbox's SANDBOX_HOST_ACCESS_SETTINGS=all keeps Claude's user and project settings in effect during host access
+
 ### 2026.12.07.34736
 - fix: the channel switch confirmation shows the release version as plain text
 
