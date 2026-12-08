@@ -23,7 +23,8 @@
 # settings in bypass mode doesn't apply), restarts Claude (see restart_claude; the
 # container keeps running and the conversation continues) and only then opens the
 # firewall. "off" closes the firewall, removes them again and restarts Claude the
-# same way, back in bypass mode.
+# same way, back in bypass mode. SANDBOX_HOST_ACCESS_SETTINGS=all (the container's
+# variable, set by root, not by Claude) keeps the user and project settings in effect.
 #
 # Nothing here executes binaries from the sandbox container itself (Claude could
 # have planted them). iptables runs in a fresh container from the same image that
@@ -50,7 +51,11 @@ MARK="$NAME-host-access"
 RULE=(-d "$HOST" -p tcp --dport "$PORT" -m comment --comment "$MARK" -j ACCEPT)
 MANAGED=/etc/claude-code/managed-settings.json
 BASE=/usr/local/share/claude-sandbox/managed-settings.json
-PROMPTS_ON='{"permissions":{"disableBypassPermissionsMode":"disable","disableAutoMode":"disable","defaultMode":"default"},"allowManagedPermissionRulesOnly":true,"allowManagedHooksOnly":true,"allowManagedMcpServersOnly":true,"allowedMcpServers":[]}'
+PROMPTS='"permissions":{"disableBypassPermissionsMode":"disable","disableAutoMode":"disable","defaultMode":"default"}'
+ONLY='"allowManagedPermissionRulesOnly":true,"allowManagedHooksOnly":true,"allowManagedMcpServersOnly":true,"allowedMcpServers":[]'
+SETTINGS=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$NAME" |
+  sed -n 's/^SANDBOX_HOST_ACCESS_SETTINGS=//p')
+if [ "$SETTINGS" = all ]; then PROMPTS_ON="{$PROMPTS}"; else PROMPTS_ON="{$PROMPTS,$ONLY}"; fi
 
 img=$(docker inspect -f '{{.Image}}' "$NAME")
 ipt() {
@@ -136,6 +141,8 @@ rule_on() { ipt -C OUTPUT "${RULE[@]}" 2>/dev/null; }
 managed_has() { docker cp "$NAME:$MANAGED" - 2>/dev/null | tar -xO 2>/dev/null | grep -q "$1"; }
 prompts_on() { managed_has disableBypassPermissionsMode; }
 managed_only() { managed_has allowManagedPermissionRulesOnly; }
+# The managed settings match SANDBOX_HOST_ACCESS_SETTINGS.
+settings_ok() { if [ "$SETTINGS" = all ]; then ! managed_only; else managed_only; fi; }
 
 case $ACTION in
 key)
@@ -155,7 +162,7 @@ on)
     grep -q "^Host host$" ~/.ssh/config 2>/dev/null ||
       printf "Host host\n  HostName %s\n  Port %s\n  User root\n" "$2" "$3" >> ~/.ssh/config' \
     _ "[$HOST]:$PORT $(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)" "$HOST" "$PORT"
-  if rule_on && prompts_on && managed_only; then echo "host access is already ON"; exit 0; fi
+  if rule_on && prompts_on && settings_ok; then echo "host access is already ON"; exit 0; fi
   ipt -C OUTPUT -d 10.0.0.0/8 -j REJECT 2>/dev/null ||
     { echo "base firewall not in place; host access stays off" >&2; exit 1; }
   # Prompts on before the port opens; no process from the bypass session survives.
