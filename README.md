@@ -35,7 +35,7 @@ Each sandbox gets a folder in one share:
 
 ### Host access
 
-Off by default. Switched on for one sandbox, its Claude may `ssh host` and is root on the server, in manual mode: every action needs approval in Remote Control. Switched off, the firewall blocks the server again and Claude is back in bypass mode. Switching restarts only Claude; the conversation continues.
+Off by default. Switched on for one sandbox, its Claude may `ssh host` and is root on the server, in manual mode: every action needs approval in Remote Control. Switched off, the firewall blocks the server again and Claude is back in bypass mode. Switching restarts only Claude; the conversation continues. Permission rules, hooks and MCP servers then come only from the managed settings (the sandbox's `SANDBOX_HOST_ACCESS_SETTINGS=all` keeps Claude's own). We recommend not turning host access on unless you need it; see [the risks](https://github.com/kaedinger/unbox-sandbox#host-access).
 
 For this, Unraid has to trust the sandbox's own SSH key once: Unbox creates it and shows the line for *Users → root → SSH authorized keys*. Unbox never edits `authorized_keys` itself. The switch runs `host-access.sh` as root on the host. The script ships with Unbox, never comes from an image or the running sandbox, and executes nothing the sandbox could have changed.
 

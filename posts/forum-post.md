@@ -1,6 +1,6 @@
 ## Unbox - A Sandboxed Claude Code for Unraid
 
-Unbox runs Claude Code in containers on your Unraid server, where it works unattended and without permission prompts, while your LAN and your server stay out of its reach. You can have as many of these sandboxes as you like, and when a task needs it, give a single one root access to the server - with every action approved by you.
+Unbox runs Claude Code in containers on your Unraid server, where it works unattended and without permission prompts, while your LAN and your server stay out of its reach. You can have as many of these sandboxes as you like, and when a task needs it, give a single one root access to the server - with every action approved by you (please read [the risks](https://github.com/kaedinger/unbox-sandbox#host-access) first).
 
 This thread covers the plugin and its container image, [unbox-sandbox](https://github.com/kaedinger/unbox-sandbox).
 
@@ -23,6 +23,8 @@ Unbox creates every sandbox from a Docker template, so it's a normal container o
 #### Host access
 
 Off by default. Switched on for one sandbox, its Claude may `ssh host` and is root on the server - in manual mode, so every action needs your approval in Remote Control. Switched off, the firewall blocks the server again and Claude is back in bypass mode. Switching restarts only Claude; the conversation continues.
+
+**Please read [the risks](https://github.com/kaedinger/unbox-sandbox#host-access) in the README before you switch it on.**
 
 Unraid has to trust the sandbox's SSH key once: Unbox creates it and shows the line for *Users → root → SSH authorized keys*. Unbox never edits `authorized_keys` itself. The switch runs a script as root on the host; it ships with Unbox and never runs anything the sandbox could have changed.
 
