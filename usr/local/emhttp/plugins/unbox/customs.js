@@ -83,7 +83,7 @@
     if (n === null || n === undefined) return '';
     return n < 1024 ? n + ' bytes' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
   }
-  function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }
+  function plural(n, word, many) { return n + ' ' + (n === 1 ? word : many || word + 's'); }
 
   // A block of text from the sandbox, counted into flags.
   function textBlock(cls, text, flags) {
@@ -150,7 +150,8 @@
     why.appendChild(req.why ? textBlock('why-text', req.why, flags) : el('p', 'muted', '(no reason given)'));
     c.appendChild(why);
 
-    c.appendChild(req.type === 'put' ? putBody(item, req, view, pending, flags) : runBody(item, req, view, pending, flags));
+    var bodyOf = { put: putBody, get: getBody }[req.type] || runBody;
+    c.appendChild(bodyOf(item, req, view, pending, flags));
 
     if (flags.tokens) flags.list.unshift(plural(flags.tokens, 'character') + ' outside plain ASCII'
       + (flags.bidi ? ', ' + flags.bidi + ' of them changing the text direction' : '') + ': shown as \u27E6tokens\u27E7.');
@@ -190,9 +191,16 @@
     var args = el('details', 'args');
     args.appendChild(el('summary', '', 'Arguments one by one (' + argv.length + ')'));
     var ol = el('ol', 'arglist');
-    argv.forEach(function (a) { var li = el('li'); li.appendChild(textBlock('arg', a, flags)); ol.appendChild(li); });
+    var files = {};
+    (view.files || []).forEach(function (f) { files[f.i] = f; });
+    argv.forEach(function (a, i) {
+      var li = el('li');
+      li.appendChild(textBlock('arg', a, flags));
+      if (files[i]) li.appendChild(fileLink(files[i]));
+      ol.appendChild(li);
+    });
     args.appendChild(ol);
-    if (argv.some(function (a) { return /[\s'"\\]/.test(a); })) args.open = true;
+    if (argv.some(function (a) { return /[\s'"\\]/.test(a); }) || view.files && view.files.length) args.open = true;
     run.appendChild(args);
 
     if (pending && view.script) {
@@ -240,13 +248,28 @@
     if (view.nonascii) flags.list.push('The file has ' + plural(view.nonascii, 'character') + ' outside plain ASCII'
       + (view.bidi ? ', ' + view.bidi + ' of them changing the text direction' : '') + ': shown as \u27E6tokens\u27E7.');
     if (view.long_lines) flags.list.push('The file has ' + plural(view.long_lines, 'line') + ' longer than 300 characters.');
-    if (view.binary) flags.list.push('A binary file (' + view.kind + '): its content can\'t be shown, only its size and hash.');
+    if (view.binary && !view.archive) flags.list.push('A binary file (' + view.kind + '): its content can\'t be shown, only its size and hash.');
+    if (view.plg_urls && view.plg_urls.length) {
+      flags.list.push('A plugin file: when it\'s installed, the plugin manager downloads ' + plural(view.plg_urls.length, 'file')
+        + ' (listed below). Customs doesn\'t check them.');
+      var ul = el('ul', 'urls');
+      view.plg_urls.forEach(function (u) { var li = el('li'); li.appendChild(vis(u)[0]); ul.appendChild(li); });
+      put.appendChild(el('div', 'label', 'Downloads when installed'));
+      put.appendChild(ul);
+    }
+    if (view.archive) archiveFlags(view.archive, flags);
     if (view.too_big) flags.list.push('Too big to show (' + bytes(view.size) + '): check it some other way, or refuse.');
     if (special) flags.list.push('Mode ' + mode + ' sets setuid, setgid or sticky.');
     if (view.owner_ok === false) flags.list.push('The owner ' + view.owner_new + ' doesn\'t exist on the server.');
 
     if (view.same) put.appendChild(el('p', 'muted', 'The content is the same as the file there now.'));
-    else if (!view.binary && !view.too_big) {
+    else if (view.binary && str(view.kind).slice(-8) === ' archive') {
+      // the archive is written as it is; what's in it, compared with the server
+      if (pending) put.appendChild(archiveBlock(view.archive));
+      else put.appendChild(lazy('What\'s in the archive', item, function (it) {
+        return archiveBlock(((it.request || {}).view || {}).archive);
+      }));
+    } else if (!view.binary && !view.too_big) {
       // the server diffs against an existing text file, else shows the whole file
       var label = old.exists && old.text ? 'Changes against the file there now' : 'The whole file';
       if (pending) {
@@ -266,13 +289,151 @@
     return put;
   }
 
+  function getBody(item, req, view, pending, flags) {
+    var get = el('div', 'run');
+    get.appendChild(el('div', 'label', 'Copies from the server into the sandbox'));
+    var line = el('pre', 'cmdline');
+    var m = mixed([req.src, '  (server)' + ARROW, req.dst, '  (sandbox)']);
+    line.appendChild(m[0]);
+    flags.tokens += m[1];
+    flags.bidi += m[2];
+    get.appendChild(line);
+
+    var facts = factList();
+    if (view.real && view.real !== req.src) facts.add('reads', [req.src, ARROW, view.real]);
+    facts.add('what', view.dir ? 'a folder, ' + plural(view.count, 'entry', 'entries') + ', ' + bytes(view.size)
+      : 'a file, ' + bytes(view.size));
+    facts.add('arrives as', 'Claude\'s own user, without setuid bits');
+    get.appendChild(facts);
+
+    var sens = view.sensitive || [];
+    if (sens.length) flags.list.push('This copies ' + plural(sens.length, 'path') + ' that may hold secrets or the server\'s '
+      + 'configuration: ' + sens.slice(0, 5).join(', ') + (sens.length > 5 ? ', \u2026' : '') + '.');
+    if (view.members) membersFlags(view.members, flags);
+
+    if (pending) get.appendChild(getContent(view));
+    else get.appendChild(lazy('What was copied', item, function (it) { return getContent((it.request || {}).view || {}); }));
+    return get;
+  }
+
+  function getContent(view) {
+    var box = el('div', 'content');
+    if (view.dir) box.appendChild(entriesBlock(view.entries || [], false));
+    box.appendChild(membersBlock(view.members || [], !view.dir));
+    return box;
+  }
+
+  // ---- archives and folders ----
+
+  function membersFlags(members, flags) {
+    var n = 0, b = 0, hidden = 0, bin = 0;
+    members.forEach(function (m) {
+      n += m.nonascii || 0; b += m.bidi || 0;
+      if (m.hidden) hidden++;
+      if (m.kind && m.kind !== 'text' && m.kind !== 'link') bin++;
+    });
+    if (n) flags.list.push(plural(n, 'character') + ' outside plain ASCII in the files'
+      + (b ? ', ' + b + ' of them changing the text direction' : '') + ': shown as \u27e6tokens\u27e7.');
+    if (bin) flags.list.push(plural(bin, 'binary file') + ': only their kind, size and hash are shown.');
+    if (hidden) flags.list.push(plural(hidden, 'file') + ' too big to show here.');
+  }
+
+  function archiveFlags(a, flags) {
+    if (a.error) { flags.list.push('The archive: ' + a.error); return; }
+    if (a.flagged) flags.list.push(plural(a.flagged, 'entry', 'entries') + ' in the archive need a look '
+      + '(absolute paths, "..", special files, hard links out, setuid/setgid): marked in the listing.');
+    if (a.note) flags.list.push(a.note);
+    if (a.members) membersFlags(a.members, flags);
+  }
+
+  function archiveBlock(a) {
+    if (!a) return el('p', 'muted', '(not kept)');
+    var box = el('div', 'content');
+    if (a.error) { box.appendChild(el('p', 'muted', a.error)); return box; }
+    box.appendChild(el('div', 'label', 'What\'s in the archive: ' + plural(a.count, 'entry', 'entries')
+      + ', ' + bytes(a.size) + ' unpacked. It\'s written as it is; files are compared with the same path on the server.'));
+    box.appendChild(entriesBlock(a.entries || [], a.flagged > 0));
+    if (a.members) box.appendChild(membersBlock(a.members, a.members.length <= 3));
+    return box;
+  }
+
+  // The raw listing: type and mode, size, name, link target; entries with flags in red.
+  function entriesBlock(entries, open) {
+    var d = el('details', 'listing');
+    d.open = open;
+    d.appendChild(el('summary', '', 'Listing (' + plural(entries.length, 'entry', 'entries') + ')'));
+    var pre = el('pre', 'entries');
+    entries.forEach(function (e) {
+      var s = el('span', e.flags && e.flags.length ? 'e-bad' : '');
+      s.appendChild(document.createTextNode(e.mode + ' ' + String(e.size).padStart(10) + '  '));
+      s.appendChild(mixed(e.link !== null && e.link !== undefined
+        ? [e.name, e.type === 'h' ? '  (hard link to)  ' : ARROW, e.link] : [e.name])[0]);
+      if (e.flags && e.flags.length) s.appendChild(document.createTextNode('   \u2190 ' + e.flags.join(', ')));
+      pre.appendChild(s);
+      pre.appendChild(document.createTextNode('\n'));
+    });
+    d.appendChild(pre);
+    return d;
+  }
+
+  // Every file: a diff against the server, its text, or its kind and hash.
+  function membersBlock(members, open) {
+    var box = el('div', 'members');
+    members.forEach(function (m) {
+      var d = el('details', 'member');
+      var what = m.kind === 'link' ? 'a link' : m.same ? 'the same as on the server'
+        : m.diff ? 'changes a file on the server' : m.old && m.old.exists ? 'replaces a file on the server'
+        : m.server && m.old ? 'new on the server' : bytes(m.size);
+      if (m.kind && m.kind !== 'text' && m.kind !== 'link') what += ' \u00b7 ' + m.kind + ', ' + bytes(m.size) + ', sha256 ' + m.sha256;
+      if (m.doinst) what = 'runs as root when the package is installed';
+      var sum = el('summary', m.doinst ? 'm-doinst' : '');
+      sum.appendChild(mixed(m.kind === 'link' ? [m.path, ARROW, m.link] : [m.path])[0]);
+      sum.appendChild(document.createTextNode('  \u00b7 ' + what));
+      d.appendChild(sum);
+      if (m.diff) d.appendChild(diffBlock(m.diff));
+      else if (m.text !== null && m.text !== undefined) d.appendChild(textBlock('script-text', m.text));
+      else if (m.hidden) d.appendChild(el('p', 'muted', 'Too big to show here (' + bytes(m.size) + ').'));
+      d.open = m.doinst || open && !m.same && (m.diff || m.text);
+      box.appendChild(d);
+    });
+    return box;
+  }
+
+  // A server path from a command's arguments: its content as it is now, on request.
+  function fileLink(f) {
+    var box = el('span', 'filelink');
+    var b = el('button', 'small', 'view the ' + f.type + ' as it is now');
+    b.type = 'button';
+    b.addEventListener('click', function () {
+      b.disabled = true;
+      post({ action: 'customs_file', path: f.path }).then(function (r) {
+        if (!r.ok) throw new Error(r.message);
+        var s = r.state || {}, info = [];
+        if (s.link) info.push('a link to ' + s.link + (r.real ? ' (' + r.real + ')' : ' (to nothing)'));
+        if (r.size !== undefined) info.push(bytes(r.size) + ', ' + r.kind + ', sha256 ' + r.sha256);
+        if (s.mode) info.push('mode ' + s.mode + ', owner ' + s.owner);
+        var out = el('div', 'fileview');
+        out.appendChild(el('p', 'muted', info.join(' \u00b7 ')));
+        if (r.listing) out.appendChild(textBlock('script-text', r.listing));
+        else if (r.text !== null && r.text !== undefined) out.appendChild(textBlock('script-text', r.text));
+        else if (r.kind === 'text') out.appendChild(el('p', 'muted', 'Too big to show here.'));
+        box.replaceChildren(out);
+      }).catch(function (e) { b.disabled = false; b.textContent = 'couldn\'t load it: ' + e.message; });
+    });
+    box.appendChild(b);
+    return box;
+  }
+
+  function str(s) { return s === null || s === undefined ? '' : String(s); }
+
   function stateText(item) {
-    var st = item.state, r = item.result || {}, put = (item.request || {}).type === 'put';
-    if (st.state === 'done') return put ? 'written' : r.timed_out ? 'stopped after the timeout' : 'ran, exit code ' + r.exit;
+    var st = item.state, r = item.result || {}, type = (item.request || {}).type;
+    var words = { put: ['written', 'writing\u2026', 'not written'], get: ['copied', 'copying\u2026', 'not copied'] }[type];
+    if (st.state === 'done') return words ? words[0] : r.timed_out ? 'stopped after the timeout' : 'ran, exit code ' + r.exit;
     if (st.state === 'refused') return 'refused';
-    if (st.state === 'approved' || st.state === 'running') return put ? 'writing\u2026' : 'running\u2026';
+    if (st.state === 'approved' || st.state === 'running') return words ? words[1] : 'running\u2026';
     if (st.state === 'invalid') return 'invalid';
-    if (st.state === 'error') return put ? 'not written' : 'error';
+    if (st.state === 'error') return words ? words[2] : 'error';
     return st.state;
   }
 
@@ -360,7 +521,11 @@
     post({ action: 'customs_decide', id: id, decision: decision, note: note })
       .then(function (r) { if (!r.ok) alert(r.message); })
       .catch(function (e) { alert('That didn\'t work: ' + e.message); })
-      .then(function () { lastSig = ''; refresh(); });
+      .then(function () {
+        lastSig = '';
+        refresh();
+        window.scrollTo(0, 0);   // the next declaration waits at the top
+      });
   }
 
   function render(d) {

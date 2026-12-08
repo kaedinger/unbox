@@ -124,6 +124,11 @@ case 'customs_item':
     echo json_encode(customs_item($name, $_POST['id'] ?? ''), JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
     exit;
 
+case 'customs_file':
+    require_once __DIR__ . '/customs.php';
+    echo json_encode(customs_file_view($_POST['path'] ?? ''), JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    exit;
+
 case 'customs_forget':
     require_once __DIR__ . '/customs.php';
     $res = customs_forget($name, ($_POST['all'] ?? '') === '1' ? 'all' : [(string)($_POST['id'] ?? '')]);

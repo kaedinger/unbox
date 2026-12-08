@@ -10,6 +10,7 @@ the server. Nothing runs until the user approves it.
     customs status
     customs run [--why TEXT] [--cwd DIR] [--timeout SECONDS] -- COMMAND [ARGS...]
     customs put [--why TEXT] [--mode 644] [--owner USER:GROUP] SRC DST
+    customs get [--why TEXT] SRC DST
     customs wait ID
     customs help
 
@@ -47,6 +48,23 @@ output and exits with its exit code.
   (exit code 6). Declare it again.
 - There's no backup of the file it replaces. If you need one, declare it first (for
   example `customs run -- cp -a FILE FILE.bak`).
+- **Archives** (`.txz`, `.tgz`, `.tar.*`, `.zip`) are written as they are, not unpacked.
+  The user sees their listing and every file in them, compared with the same path on
+  the server (packages install relative to `/`), and a package's `install/doinst.sh`
+  in full. A `.plg`'s download URLs are listed for the user.
+
+`customs get` copies a file or a folder from the server into the sandbox.
+
+- **SRC** is the full path on the server, at most 64 MB, without device or other
+  special files. If SRC itself is a link, it's followed: you get what it points to.
+- **Links inside a folder** stay links, pointing where they pointed on the server (like
+  `cp -a`). An absolute one usually points nowhere here, or at a different file in the
+  sandbox. To get what a link points to, get that path.
+- It's read the moment Customs receives the declaration: the user sees that copy, and
+  exactly that copy reaches you. Paths that may hold secrets (`/boot/config`, `/root`,
+  keys, `.ssh`, ...) are flagged to the user.
+- **DST** is where it goes in the sandbox, like `mv`: into DST if that's a folder,
+  otherwise as DST. Files arrive as your own user, without setuid bits.
 
 ## Waiting
 
@@ -72,4 +90,5 @@ decided by then, it prints the declaration's ID and exits with 4: run
 - Read before you change. Say in `--why` what a change does.
 - Put files you wrote yourself, and keep them small and readable: the user reads every
   line of a new file and every changed line of an existing one.
-- `get` (copying files from the server) isn't available yet; use `customs run -- cat FILE`.
+- To read one file, `customs run -- cat FILE` is enough. Use `get` for folders, binaries
+  or files you want to keep working on.

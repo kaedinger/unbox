@@ -12,7 +12,7 @@ is_open() { [ "$(head -c 16 "$D/state" 2>/dev/null)" = open ]; }
 
 # Prints an answer and exits with the command's code (3-6: see the README).
 answer() {
-  local f=$D/out/$1.json st rc
+  local f=$D/out/$1.json st rc got dst
   st=$(jq -r '.status // "error"' "$f")
   case $st in
     done)
@@ -20,7 +20,18 @@ answer() {
       jq -j '.stderr // ""' "$f" >&2
       [ "$(jq -r '.truncated // false' "$f")" = true ] && echo "customs: the output was cut at 1 MB" >&2
       [ "$(jq -r '.timed_out // false' "$f")" = true ] && echo "customs: stopped after the timeout" >&2
-      rc=$(jq -r '.exit // 1' "$f") ;;
+      rc=$(jq -r '.exit // 1' "$f")
+      got=$(jq -r '.got // ""' "$f")
+      if [ -n "$got" ]; then   # a get: Customs left it in ~/.customs/got/<id>/
+        dst=$(jq -r '.dst' "$f")
+        if [[ $got == .customs/got/"$1"/* ]] && mv -f -- "$HOME/$got" "$dst"; then
+          rmdir -- "$D/got/$1" 2>/dev/null
+          echo "customs: copied to $dst" >&2
+        else
+          echo "customs: it couldn't be moved to $dst; it's in $HOME/$got" >&2
+          rc=6
+        fi
+      fi ;;
     refused)
       echo "customs: the user refused this.$(jq -r 'if (.note // "") != "" then " Note: " + .note else "" end' "$f")" >&2
       rc=5 ;;
@@ -97,12 +108,27 @@ put() {
      + (if $mode != "" then {mode: $mode} else {} end) + (if $owner != "" then {owner: $owner} else {} end)')"
 }
 
+get() {
+  local why=''
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --why) why=${2-}; shift 2 ;;
+      --) shift; break ;;
+      -*) die "unknown option $1 (see: customs help)" ;;
+      *) break ;;
+    esac
+  done
+  [ $# -eq 2 ] || die "usage: customs get [--why TEXT] SRC DST"
+  declare_it "$(jq -n --arg src "$1" --arg dst "$(realpath -m -- "$2")" --arg why "$why" \
+    '{v: 1, type: "get", src: $src, dst: $dst, why: $why}')"
+}
+
 case ${1:-help} in
   run) shift; run "$@" ;;
   put) shift; put "$@" ;;
+  get) shift; get "$@" ;;
   wait) [ $# -eq 2 ] || die "usage: customs wait ID"; wait_for "$2" ;;
   status) if is_open; then echo "Customs is open."; else echo "Customs is closed."; exit 3; fi ;;
   help|-h|--help) cat "$D/README.md" 2>/dev/null || echo "customs: no README; is Customs set up?" ;;
-  get) die "get isn't available yet in this Customs" ;;
   *) die "unknown command $1 (see: customs help)" ;;
 esac

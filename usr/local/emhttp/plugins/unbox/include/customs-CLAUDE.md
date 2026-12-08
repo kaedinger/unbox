@@ -13,5 +13,7 @@ sandbox's server access is Customs.
   server, without a shell, after the user approved it.
 - `customs put --why "<what and why>" <file> <server path>` copies one file onto the
   server, after the user approved it (they see a diff against the file there now).
+- `customs get --why "<what and why>" <server path> <path here>` copies a file or a
+  folder from the server into the sandbox, after the user approved it.
 - Declare few, clear commands, and say in `--why` what you want to find out or change.
   The user may refuse; then don't try another way.

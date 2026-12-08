@@ -38,6 +38,12 @@ const CUSTOMS_MAX_PUT     = 67108864;  // a file to put
 const CUSTOMS_MAX_STAGE   = 268435456; // all files waiting, together (/tmp is RAM)
 const CUSTOMS_MAX_SHOW    = 2097152;   // text or diff shown in the window
 const CUSTOMS_KEEP        = 7 * 86400; // finished declarations kept this long
+const CUSTOMS_MAX_ENTRIES = 5000;      // members of an archive or a folder to get
+const CUSTOMS_MAX_MEMBER  = 262144;    // one member's text or diff shown
+// Paths that hold secrets or the server's configuration: a get of them is flagged.
+const CUSTOMS_SENSITIVE   = '#^/boot/config(/|$)|^/etc/(shadow|gshadow|passwd|sudoers)|^/root(/|$)|^/var/local/emhttp(/|$)'
+                          . '|/\.ssh(/|$)|/id_(rsa|dsa|ecdsa|ed25519)[^/]*$|\.(key|pem|p12|pfx|kdbx)$|docker\.cfg$|/\.env$'
+                          . '|/[^/]*(secret|passw|credential|token)[^/]*$#i';
 const CUSTOMS_URL         = '/plugins/unbox/Customs.php?name=';
 
 // ---------- state ----------
@@ -285,6 +291,12 @@ function customs_take($name, $id, $req, $err) {
         $req['view'] = customs_view_put($req, "$dir/file");
         if ($req['view']['error']) return $invalid($req['view']['error'] . ' Nothing was written.');
         $log = ['src' => $req['src'], 'dst' => $req['dst'], 'bytes' => $req['view']['size'], 'sha256' => $req['view']['sha256']];
+    } elseif ($req['type'] === 'get') {
+        // the snapshot: read now, and only this copy is ever shown or handed over
+        [$err, $req['view']] = customs_snap_get($req, $dir);
+        if ($err) return $invalid($err . ' Nothing was copied.');
+        $log = ['src' => $req['src'], 'real' => $req['view']['real'], 'dst' => $req['dst'], 'bytes' => $req['view']['size'],
+                'entries' => $req['view']['count'], 'sensitive' => count($req['view']['sensitive'])];
     } else {
         $req['view'] = customs_view($req);
         $log = ['argv' => $req['argv'], 'cwd' => $req['cwd'], 'program' => $req['view']['real'], 'sha256' => $req['view']['sha256']];
@@ -298,9 +310,7 @@ function customs_take($name, $id, $req, $err) {
 // Copies one regular file out of the sandbox (docker cp, so a symlink stays a symlink and
 // is refused). Returns an error text, or null.
 function customs_fetch($name, $src, $to) {
-    $total = 0;
-    foreach (glob(CUSTOMS_STAGE . '/*/*/file') ?: [] as $f) $total += filesize($f);
-    if ($total > CUSTOMS_MAX_STAGE) return 'Customs holds too many files waiting (256 MB); wait for the user.';
+    if (customs_stage_full()) return 'Customs holds too many files waiting (256 MB); wait for the user.';
     $tar = "$to.tar";
     unbox_sh('docker cp ' . escapeshellarg("$name:$src") . ' - | head -c ' . (CUSTOMS_MAX_PUT + 65536) . ' > ' . escapeshellarg($tar));
     try {
@@ -343,9 +353,16 @@ function customs_cleanup($name) {
 function customs_validate($j, &$err) {
     if (!is_array($j)) { $err = 'The declaration is not valid JSON.'; return null; }
     $type = $j['type'] ?? '';
-    if ($type !== 'run' && $type !== 'put') { $err = "Unknown type \"" . (is_string($type) ? substr($type, 0, 20) : '?') . "\"; this Customs knows: run, put."; return null; }
+    if (!in_array($type, ['run', 'put', 'get'], true)) { $err = "Unknown type \"" . (is_string($type) ? substr($type, 0, 20) : '?') . "\"; this Customs knows: run, put, get."; return null; }
     $why = $j['why'] ?? '';
     if (!is_string($why) || strlen($why) > 4000) { $err = 'why must be a text of at most 4000 bytes.'; return null; }
+    if ($type === 'get') {
+        $src = $j['src'] ?? null;
+        $dst = $j['dst'] ?? null;
+        if (!customs_clean_path($src) || $src === '/') { $err = 'src must be a clean absolute path on the server (no ".", "..", "//" or trailing "/").'; return null; }
+        if (!is_string($dst) || $dst === '' || $dst[0] !== '/' || strlen($dst) > 4096 || str_contains($dst, "\0")) { $err = 'dst must be an absolute path in the sandbox.'; return null; }
+        return ['type' => 'get', 'src' => $src, 'dst' => $dst, 'why' => $why];
+    }
     if ($type === 'put') {
         $src = $j['src'] ?? null;
         $dst = $j['dst'] ?? null;
@@ -397,6 +414,11 @@ function customs_view($req) {
         $head = (string)file_get_contents($r[1], false, null, 0, 4096);
         if (str_starts_with($head, '#!') && !str_contains($head, "\0")) $v['script'] = file_get_contents($r[1]);
     }
+    // arguments that are paths on the server: the window links them for a look
+    $v['files'] = [];
+    foreach (array_slice($req['argv'], 1, null, true) as $i => $a)
+        if (customs_clean_path($a) && $a !== '/' && (file_exists($a) || is_link($a)))
+            $v['files'][] = ['i' => $i, 'path' => $a, 'type' => is_link($a) ? 'link' : (is_dir($a) ? 'folder' : 'file')];
     return $v;
 }
 
@@ -434,6 +456,230 @@ function customs_view_put($req, $file) {
             . ' | head -c ' . CUSTOMS_MAX_SHOW);
         $v['diff'] = $diff;
     } elseif ($text && !$v['same']) $v['text'] = $data;
+    if ($text) $v['plg_urls'] = customs_plg_urls($data);
+    elseif (str_ends_with($v['kind'], ' archive')) $v['archive'] = customs_archive_view($file, $v['kind']);
+    return $v;
+}
+
+// The downloads of an Unraid plugin file (.plg): its <URL> entries, entities resolved.
+// The plugin manager fetches them when the plugin is installed. Null if it isn't one.
+function customs_plg_urls($data) {
+    if (!preg_match('/<PLUGIN[\s>]/i', $data)) return null;
+    $ent = [];
+    preg_match_all('/<!ENTITY\s+([A-Za-z0-9_.-]+)\s+(["\'])(.*?)\2\s*>/s', $data, $m, PREG_SET_ORDER);
+    foreach ($m as $x) $ent[$x[1]] = $x[3];
+    $resolve = function ($s) use ($ent) {
+        for ($i = 0; $i < 10; $i++) {
+            $n = preg_replace_callback('/&([A-Za-z0-9_.-]+);/', fn($y) => $ent[$y[1]] ?? $y[0], $s);
+            if ($n === $s) break;
+            $s = $n;
+        }
+        return trim($s);
+    };
+    preg_match_all('#<URL>(.*?)</URL>#si', $data, $u);
+    return array_values(array_unique(array_map($resolve, $u[1])));
+}
+
+// The members of an archive or a tar, as listed (nothing extracted): type (- d l h c b p),
+// mode, size, name, link target; null if it can't be listed.
+function customs_archive_list($file, $kind) {
+    $e = [];
+    if ($kind === 'zip archive') {
+        [$rc, $out] = unbox_sh('timeout 60 zipinfo -- ' . escapeshellarg($file));
+        if ($rc !== 0) return null;
+        foreach (explode("\n", $out) as $l)
+            if (preg_match('/^(\S)(\S+)\s+\d+\.\d+\s+\S+\s+(\d+)\s+\S+\s+\S+\s+\S+\s+\S+\s(.*)$/', $l, $m))
+                $e[] = ['type' => $m[1], 'mode' => $m[1] . $m[2], 'size' => (int)$m[3], 'name' => $m[4], 'link' => null];
+        return $e;
+    }
+    // -P: the names and link targets as they are in the archive, not cleaned up
+    [$rc, $out] = unbox_sh('timeout 60 tar -tvPf ' . escapeshellarg($file) . ' --quoting-style=c --numeric-owner');
+    if ($rc !== 0) return null;
+    $q = '"((?:[^"\\\\]|\\\\.)*)"';
+    foreach (explode("\n", $out) as $l)
+        if (preg_match('/^((\S)\S{9}) \S+\s+(\d+(?:,\s*\d+)?) \d{4}-\d\d-\d\d \d\d:\d\d ' . $q . '(?: (?:->|link to) ' . $q . ')?$/', $l, $m))
+            $e[] = ['type' => $m[2], 'mode' => $m[1], 'size' => (int)$m[3], 'name' => stripcslashes($m[4]),
+                    'link' => isset($m[5]) ? stripcslashes($m[5]) : null];
+    return $e;
+}
+
+// Why an archive member needs a look: absolute paths, "..", special files, hard links out
+// of the archive, setuid/setgid.
+function customs_member_flags($e) {
+    $up = fn($p) => $p !== null && ($p === '' || $p[0] === '/' || preg_match('#(^|/)\.\.(/|$)#', $p));
+    $f = [];
+    if ($e['name'] !== '' && $e['name'][0] === '/') $f[] = 'absolute path';
+    if (preg_match('#(^|/)\.\.(/|$)#', $e['name'])) $f[] = '".." in the path';
+    if (in_array($e['type'], ['c', 'b', 'p', 's'], true)) $f[] = 'a device or special file';
+    if ($e['type'] === 'h' && $up($e['link'])) $f[] = 'a hard link out of the archive';
+    if (preg_match('/^...[sS]|^......[sS]/', $e['mode'])) $f[] = 'setuid/setgid';
+    return $f;
+}
+
+// What the window shows for an archive to put: its listing with flags, and every file in
+// it unpacked (into staging, then removed) and compared with the same path on the server
+// (packages install relative to /).
+function customs_archive_view($file, $kind) {
+    $entries = customs_archive_list($file, $kind);
+    if ($entries === null) return ['error' => "It can't be listed as an archive (only its size and hash are shown)."];
+    $size = 0;
+    $flagged = 0;
+    foreach ($entries as &$e) {
+        $e['flags'] = customs_member_flags($e);
+        if ($e['flags']) $flagged++;
+        $size += $e['size'];
+    }
+    unset($e);
+    $v = ['count' => count($entries), 'size' => $size, 'flagged' => $flagged, 'entries' => array_slice($entries, 0, CUSTOMS_MAX_ENTRIES),
+          'members' => null, 'note' => null];
+    if (count($entries) > CUSTOMS_MAX_ENTRIES || $size > CUSTOMS_MAX_STAGE) {
+        $v['note'] = 'Too big to unpack here: only the listing is shown.';
+        return $v;
+    }
+    $x = customs_tmpdir();
+    if (!customs_unpack($file, $kind, $x)) $v['note'] = 'It didn\'t unpack completely; what did is shown.';
+    $v['members'] = customs_members($x, '/');
+    unbox_sh('rm -rf ' . escapeshellarg($x));
+    return $v;
+}
+
+function customs_tmpdir() {
+    $x = sys_get_temp_dir() . '/unbox-customs-x-' . bin2hex(random_bytes(6));
+    mkdir($x, 0700);
+    return $x;
+}
+
+// Unpacks an archive into the (new, empty) folder $into as nobody (99:100): no device
+// files, no owners, no setuid, nothing outside the folder, whatever the archive holds.
+// $into and its parents must be passable for nobody (0711). Returns whether it all unpacked.
+function customs_unpack($file, $kind, $into) {
+    chown($into, 99);
+    chgrp($into, 100);
+    $as = 'timeout 120 setpriv --reuid=99 --regid=100 --clear-groups -- ';
+    if ($kind !== 'zip archive') {
+        // from a pipe, tar can't tell the compression itself
+        $z = ['gzip archive' => '-z ', 'xz archive' => '-J ', 'bzip2 archive' => '-j ', 'zstd archive' => '--zstd '][$kind] ?? '';
+        [$rc] = unbox_sh($as . 'tar ' . $z . '-xf - -C ' . escapeshellarg($into) . ' --no-same-owner --no-same-permissions < ' . escapeshellarg($file));
+        return $rc === 0;
+    }
+    // unzip can't read a pipe: a copy only nobody may read
+    $zip = "$into.zip";
+    copy($file, $zip);
+    chmod($zip, 0400);
+    chown($zip, 99);
+    [$rc] = unbox_sh($as . 'unzip -qq -o ' . escapeshellarg($zip) . ' -d ' . escapeshellarg($into));
+    @unlink($zip);
+    return $rc <= 1;   // 1: warnings, such as a stripped "../"
+}
+
+// Every file below $root (links are not followed): path, size, sha256, kind, and its text,
+// or with $compare (a server folder) a diff against the file at the same path there.
+// install/doinst.sh (runs as root when a package is installed) comes first, in full.
+function customs_members($root, $compare) {
+    $out = [];
+    $shown = 0;
+    $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS));
+    foreach ($it as $p => $info) {
+        if (count($out) >= CUSTOMS_MAX_ENTRIES) break;
+        $rel = substr($p, strlen($root) + 1);
+        $m = ['path' => $rel, 'server' => $compare === null ? null : rtrim($compare, '/') . '/' . $rel, 'link' => null,
+              'size' => null, 'sha256' => null, 'kind' => null, 'text' => null, 'diff' => null, 'old' => null,
+              'same' => false, 'hidden' => false, 'nonascii' => 0, 'bidi' => 0, 'doinst' => $rel === 'install/doinst.sh'];
+        if (is_link($p)) { $m['kind'] = 'link'; $m['link'] = (string)readlink($p); $out[] = $m; continue; }
+        if (!is_file($p)) continue;
+        $m['size'] = filesize($p);
+        $m['sha256'] = hash_file('sha256', $p);
+        $data = $m['size'] <= CUSTOMS_MAX_MEMBER ? (string)file_get_contents($p) : (string)file_get_contents($p, false, null, 0, 65536);
+        $text = !str_contains($data, "\0") && mb_check_encoding($m['size'] <= CUSTOMS_MAX_MEMBER ? $data : mb_strcut($data, 0, 65000), 'UTF-8');
+        $m['kind'] = $text ? 'text' : customs_kind($data);
+        if ($m['server'] !== null) {
+            $m['old'] = customs_file_state($m['server']);
+            $m['same'] = $m['old']['sha256'] === $m['sha256'];
+        }
+        if ($text && $m['size'] <= CUSTOMS_MAX_MEMBER) {
+            $m['nonascii'] = preg_match_all('/[^\x09\x0A\x20-\x7E]/u', $data);
+            $m['bidi'] = preg_match_all('/[\x{061C}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]/u', $data);
+            if ($shown > CUSTOMS_MAX_SHOW && !$m['doinst']) $m['hidden'] = true;
+            elseif ($m['same']) {}
+            elseif (!$m['doinst'] && $m['old'] && $m['old']['exists'] && $m['old']['text']) {
+                [, $m['diff']] = unbox_sh('diff -u --label ' . escapeshellarg("{$m['server']} (now)") . ' --label '
+                    . escapeshellarg("{$m['server']} (new)") . ' -- ' . escapeshellarg($m['server']) . ' ' . escapeshellarg($p)
+                    . ' | head -c ' . CUSTOMS_MAX_MEMBER);
+                $shown += strlen($m['diff']);
+            } else { $m['text'] = $data; $shown += strlen($data); }
+        } elseif ($text) $m['hidden'] = true;
+        $out[] = $m;
+    }
+    usort($out, fn($a, $b) => [!$a['doinst'], $a['path']] <=> [!$b['doinst'], $b['path']]);
+    return $out;
+}
+
+// A get, snapshotted when it's declared: src (links followed) packed into get.tar, its
+// listing, its files for the window, and the paths that hold secrets. [error, view].
+function customs_snap_get($req, $dir) {
+    $src = $req['src'];
+    if (!file_exists($src)) return [is_link($src) ? "$src is a link to nothing." : "$src doesn't exist on the server.", null];
+    $real = realpath($src);
+    if ($real === false || $real === '/' || (!is_file($real) && !is_dir($real))) return ["$src is not a file or a folder.", null];
+    if (customs_stage_full()) return ['Customs holds too many files waiting (256 MB); wait for the user.', null];
+    if (is_file($real)) $size = filesize($real);
+    else {
+        [$rc, $o] = unbox_sh('timeout 60 du -sb -- ' . escapeshellarg($real));
+        if ($rc !== 0) return ["$real couldn't be measured.", null];
+        $size = (int)$o;
+    }
+    if ($size > CUSTOMS_MAX_PUT) return ["$real is larger than 64 MB (" . round($size / 1048576) . ' MB).', null];
+    $tar = "$dir/get.tar";
+    [$rc, $o] = unbox_sh('timeout 120 tar -C ' . escapeshellarg(dirname($real)) . ' --numeric-owner -cf ' . escapeshellarg($tar)
+        . ' -- ' . escapeshellarg(basename($real)));
+    if ($rc > 1 || !is_file($tar)) { @unlink($tar); return ["$real couldn't be read: " . substr($o, 0, 300), null]; }
+    if (filesize($tar) > CUSTOMS_MAX_PUT + 1048576) { @unlink($tar); return ["$real is larger than 64 MB.", null]; }
+    chmod($tar, 0600);
+    $entries = customs_archive_list($tar, 'tar archive') ?? [];
+    if (count($entries) > CUSTOMS_MAX_ENTRIES) { @unlink($tar); return ["$real has more than " . CUSTOMS_MAX_ENTRIES . ' entries.', null]; }
+    $base = rtrim(dirname($real), '/') . '/';
+    $sensitive = [];
+    foreach ($entries as $e) {
+        if (in_array($e['type'], ['c', 'b', 'p', 's'], true)) {
+            @unlink($tar);
+            return ["$real holds device or special files ($base{$e['name']}); get takes files, folders and links only.", null];
+        }
+        $p = rtrim($base . $e['name'], '/');
+        if (preg_match(CUSTOMS_SENSITIVE, $p)) $sensitive[] = $p;
+    }
+    $x = customs_tmpdir();
+    customs_unpack($tar, 'tar archive', $x);
+    $members = customs_members($x, null);
+    unbox_sh('rm -rf ' . escapeshellarg($x));
+    foreach ($members as &$m) $m['server'] = $base . $m['path'];
+    unset($m);
+    return [null, ['real' => $real, 'dir' => is_dir($real), 'size' => $size, 'count' => count($entries), 'sha256' => hash_file('sha256', $tar),
+                   'entries' => $entries, 'members' => $members, 'sensitive' => $sensitive]];
+}
+
+// Whether the files waiting in staging together reached the limit (/tmp is RAM).
+function customs_stage_full() {
+    $total = 0;
+    foreach (array_merge(glob(CUSTOMS_STAGE . '/*/*/file') ?: [], glob(CUSTOMS_STAGE . '/*/*/get.tar') ?: []) as $f) $total += filesize($f);
+    return $total > CUSTOMS_MAX_STAGE;
+}
+
+// A file or folder on the server as it is now, for the window's "view" links.
+function customs_file_view($p) {
+    if (!customs_clean_path($p)) return ['ok' => false, 'message' => 'Not a clean absolute path.'];
+    $s = customs_file_state($p);
+    $v = ['ok' => true, 'path' => $p, 'state' => $s, 'real' => realpath($p) ?: null, 'text' => null, 'listing' => null, 'kind' => null];
+    $r = $v['real'];
+    if ($r !== null && is_dir($r)) {
+        [, $v['listing']] = unbox_sh('ls -la -- ' . escapeshellarg($r) . ' | head -c ' . CUSTOMS_MAX_MEMBER);
+    } elseif ($r !== null && is_file($r)) {
+        $data = (string)file_get_contents($r, false, null, 0, CUSTOMS_MAX_SHOW + 1);
+        $text = !str_contains($data, "\0") && mb_check_encoding($data, 'UTF-8');
+        $v['kind'] = $text ? 'text' : customs_kind($data);
+        $v['size'] = filesize($r);
+        $v['sha256'] = hash_file('sha256', $r);
+        if ($text && strlen($data) <= CUSTOMS_MAX_SHOW) $v['text'] = $data;
+    }
     return $v;
 }
 
@@ -494,7 +740,7 @@ function customs_list($name) {
     foreach (glob(CUSTOMS_STAGE . "/$name/*", GLOB_ONLYDIR) ?: [] as $d) {
         $item = customs_item_read($name, basename($d));
         if (!$item) continue;
-        foreach (['script', 'text', 'diff'] as $k) if (isset($item['request']['view'][$k])) unset($item['request']['view'][$k]);
+        foreach (['script', 'text', 'diff', 'archive', 'entries', 'members'] as $k) unset($item['request']['view'][$k]);
         if (isset($item['result'])) unset($item['result']['stdout'], $item['result']['stderr']);
         $items[] = $item;
     }
@@ -533,9 +779,10 @@ function customs_forget($name, $ids) {
     return [true, "Removed $n."];
 }
 
-// The snapshot of a put goes once the declaration is decided (its hash stays on record).
+// The snapshot of a put or get goes once the declaration is decided (its hash stays on record).
 function customs_drop_file($name, $id) {
     @unlink(customs_stage($name, $id) . '/file');
+    @unlink(customs_stage($name, $id) . '/get.tar');
 }
 
 function customs_decide($name, $id, $decision, $note) {
@@ -574,7 +821,11 @@ function customs_run($name, $id) {
     });
     if (!$go) exit(0);
     $req = customs_read("$dir/request.json");
-    $res = $req['type'] === 'put' ? customs_exec_put($req, "$dir/file") : customs_exec($req);
+    $res = match ($req['type']) {
+        'put' => customs_exec_put($req, "$dir/file"),
+        'get' => customs_exec_get($name, $id, $req, "$dir/get.tar"),
+        default => customs_exec($req),
+    };
     customs_drop_file($name, $id);
     customs_write("$dir/result.json", $res);
     customs_state($name, $id, fn($s) => ['state' => $res['status'] === 'done' ? 'done' : 'error', 'ended' => time()] + $s);
@@ -613,6 +864,38 @@ function customs_exec_put($req, $file) {
     $err = $warn ? 'customs: ' . implode('; ', $warn) . " (e.g. on the flash drive, which has no owners or modes)\n" : '';
     return ['status' => 'done', 'exit' => 0, 'timed_out' => false, 'seconds' => round(microtime(true) - $start, 2),
             'stdout' => $out, 'stderr' => $err, 'stdout_bytes' => strlen($out), 'stderr_bytes' => strlen($err), 'truncated' => false];
+}
+
+// Hands an approved "get" to the sandbox exactly as shown: the snapshot (same hash),
+// unpacked into ~/.customs/got/<id>/ as 99:100 (no setuid); Claude's helper moves it to
+// dst as Claude's own user, so nothing is written into the sandbox as root.
+function customs_exec_get($name, $id, $req, $tar) {
+    $v = $req['view'];
+    $fail = fn($m) => ['status' => 'error', 'message' => "$m Nothing was copied."];
+    if (!is_file($tar) || hash_file('sha256', $tar) !== $v['sha256']) return $fail('The snapshot is gone or changed.');
+    $c = customs_sandbox($name);
+    $home = $c ? unbox_mount($c, CUSTOMS_HOME) : '';
+    if ($home === '' || is_link("$home/.customs") || !is_dir("$home/.customs")
+        || is_link("$home/.customs/got") || (file_exists("$home/.customs/got") && !is_dir("$home/.customs/got")))
+        return $fail('~/.customs/got in the sandbox is not a folder.');
+    $start = microtime(true);
+    $t = customs_tmpdir();
+    $to = "$t/.customs/got/$id";
+    mkdir($to, 0700, true);
+    foreach ([$t, "$t/.customs", "$t/.customs/got"] as $d) chmod($d, 0711);   // passable for nobody
+    try {
+        if (!customs_unpack($tar, 'tar archive', $to)) return $fail('The snapshot couldn\'t be unpacked.');
+        chmod("$t/.customs/got", 0700);
+        [$rc, $o] = unbox_sh('tar -C ' . escapeshellarg($t) . ' --owner=99 --group=100 --numeric-owner -cf - --no-recursion .customs/got'
+            . ' --recursion ' . escapeshellarg(".customs/got/$id") . ' | docker cp - ' . escapeshellarg("$name:" . CUSTOMS_HOME));
+        if ($rc !== 0) return $fail('docker cp failed: ' . substr($o, 0, 300));
+    } finally {
+        unbox_sh('rm -rf ' . escapeshellarg($t));
+    }
+    $out = "got {$v['real']} (" . ($v['dir'] ? "{$v['count']} entries, " : '') . "{$v['size']} bytes)\n";
+    return ['status' => 'done', 'exit' => 0, 'timed_out' => false, 'seconds' => round(microtime(true) - $start, 2),
+            'stdout' => $out, 'stderr' => '', 'stdout_bytes' => strlen($out), 'stderr_bytes' => 0, 'truncated' => false,
+            'got' => ".customs/got/$id/" . basename($v['real']), 'dst' => $req['dst']];
 }
 
 // Runs an approved "run" declaration exactly as shown: the program resolved when it was

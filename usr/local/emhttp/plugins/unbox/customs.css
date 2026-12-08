@@ -53,6 +53,16 @@ button:disabled { opacity: .5; cursor: default; }
 .refuse { background: transparent; color: var(--fg); border-color: var(--line); }
 .note-text { background: transparent; padding: 0; font-family: inherit; }
 .msg { margin: 8px 0 0; }
+.entries { font-size: 12px; white-space: pre; overflow-x: auto; overflow-wrap: normal; }
+.e-bad { color: var(--bad); font-weight: 700; }
+.members { margin-top: 6px; }
+.member { margin: 2px 0; }
+.member > summary { font: 13px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--fg); overflow-wrap: anywhere; }
+.member > summary.m-doinst { color: var(--bad); font-weight: 700; }
+.member > pre, .member > p { margin: 4px 0 8px 18px; }
+.urls { margin: 4px 0 8px; padding-left: 24px; font: 13px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+.filelink { display: block; margin: 4px 0 8px; }
+.fileview p { margin: 0 0 4px; }
 #cu-history { margin-top: 28px; }
 #cu-history > summary { display: flex; align-items: center; gap: 12px; }
 #cu-history > summary h2 { margin: 0; display: inline; }
