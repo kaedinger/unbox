@@ -509,7 +509,8 @@ function customs_view($req) {
     $v['files'] = [];
     foreach (array_slice($req['argv'], 1, null, true) as $i => $a)
         if (customs_clean_path($a) && $a !== '/' && (file_exists($a) || is_link($a)))
-            $v['files'][] = ['i' => $i, 'path' => $a, 'type' => is_link($a) ? 'link' : (is_dir($a) ? 'folder' : 'file')];
+            $v['files'][] = ['i' => $i, 'path' => $a, 'type' => is_link($a) ? 'link' : (is_dir($a) ? 'folder' : 'file'),
+                             'lines' => is_file($a) ? customs_file_state(realpath($a))['lines'] : null];
     return $v;
 }
 
@@ -546,7 +547,9 @@ function customs_view_put($req, $file) {
             . escapeshellarg("{$v['target']} (new)") . ' -- ' . escapeshellarg($v['target']) . ' ' . escapeshellarg($file)
             . ' | head -c ' . CUSTOMS_MAX_SHOW);
         $v['diff'] = $diff;
-    } elseif ($text && !$v['same']) $v['text'] = $data;
+    }
+    // the new file in full, also next to a diff
+    if ($text && !$v['same'] && !$v['too_big']) $v['text'] = $data;
     if ($text) $v['plg_urls'] = customs_plg_urls($data);
     elseif (str_ends_with($v['kind'], ' archive')) $v['archive'] = customs_archive_view($file, $v['kind']);
     return $v;
@@ -595,7 +598,8 @@ function customs_archive_list($file, $kind) {
 }
 
 // Why an archive member needs a look: absolute paths, "..", special files, hard links out
-// of the archive, setuid/setgid.
+// of the archive, setuid/setgid, writable by the group or everyone (unpacked as root, an
+// existing folder like /usr/local/bin takes the archive's mode).
 function customs_member_flags($e) {
     $up = fn($p) => $p !== null && ($p === '' || $p[0] === '/' || preg_match('#(^|/)\.\.(/|$)#', $p));
     $f = [];
@@ -604,6 +608,8 @@ function customs_member_flags($e) {
     if (in_array($e['type'], ['c', 'b', 'p', 's'], true)) $f[] = 'a device or special file';
     if ($e['type'] === 'h' && $up($e['link'])) $f[] = 'a hard link out of the archive';
     if (preg_match('/^...[sS]|^......[sS]/', $e['mode'])) $f[] = 'setuid/setgid';
+    if ($e['type'] !== 'l' && ($e['mode'][8] ?? '') === 'w') $f[] = 'writable by everyone';
+    elseif ($e['type'] !== 'l' && ($e['mode'][5] ?? '') === 'w') $f[] = 'writable by the group';
     return $f;
 }
 
@@ -697,6 +703,8 @@ function customs_members($root, $compare) {
                     . escapeshellarg("{$m['server']} (new)") . ' -- ' . escapeshellarg($m['server']) . ' ' . escapeshellarg($p)
                     . ' | head -c ' . CUSTOMS_MAX_MEMBER);
                 $shown += strlen($m['diff']);
+                // the file in full too, while there's room
+                if ($shown + strlen($data) <= CUSTOMS_MAX_SHOW) { $m['text'] = $data; $shown += strlen($data); }
             } else { $m['text'] = $data; $shown += strlen($data); }
         } elseif ($text) $m['hidden'] = true;
         $out[] = $m;
@@ -756,20 +764,26 @@ function customs_stage_full() {
 }
 
 // A file or folder on the server as it is now, for the window's "view" links.
-function customs_file_view($p) {
+// $tail: only the last lines of a text file (0: all of it, if it isn't too big to show)
+function customs_file_view($p, $tail = 0) {
     if (!customs_clean_path($p)) return ['ok' => false, 'message' => 'Not a clean absolute path.'];
     $s = customs_file_state($p);
-    $v = ['ok' => true, 'path' => $p, 'state' => $s, 'real' => realpath($p) ?: null, 'text' => null, 'listing' => null, 'kind' => null];
+    $v = ['ok' => true, 'path' => $p, 'state' => $s, 'real' => realpath($p) ?: null, 'text' => null, 'listing' => null,
+          'kind' => null, 'lines' => null];
     $r = $v['real'];
     if ($r !== null && is_dir($r)) {
         [, $v['listing']] = unbox_sh('ls -la -- ' . escapeshellarg($r) . ' | head -c ' . CUSTOMS_MAX_MEMBER);
     } elseif ($r !== null && is_file($r)) {
         $data = (string)file_get_contents($r, false, null, 0, CUSTOMS_MAX_SHOW + 1);
-        $text = !str_contains($data, "\0") && mb_check_encoding($data, 'UTF-8');
+        $text = !str_contains($data, "\0") && mb_check_encoding(substr($data, 0, 65536), 'UTF-8');
         $v['kind'] = $text ? 'text' : customs_kind($data);
         $v['size'] = filesize($r);
         $v['sha256'] = hash_file('sha256', $r);
-        if ($text && strlen($data) <= CUSTOMS_MAX_SHOW) $v['text'] = $data;
+        if ($text) $v['lines'] = customs_lines($r);
+        if ($text && $tail > 0) {
+            [, $t] = unbox_sh('tail -n ' . (int)$tail . ' -- ' . escapeshellarg($r) . ' | head -c ' . CUSTOMS_MAX_SHOW);
+            $v['text'] = mb_scrub($t, 'UTF-8');
+        } elseif ($text && strlen($data) <= CUSTOMS_MAX_SHOW && mb_check_encoding($data, 'UTF-8')) $v['text'] = $data;
     }
     return $v;
 }
@@ -806,10 +820,20 @@ function customs_file_state($p) {
     if (is_dir($p)) return ['exists' => true, 'dir' => true] + $s;
     $st = stat($p);
     $head = (string)@file_get_contents($p, false, null, 0, 65536);
+    $text = !str_contains($head, "\0") && mb_check_encoding($head, 'UTF-8');
     return ['exists' => true, 'sha256' => hash_file('sha256', $p), 'size' => $st['size'],
             'mode' => sprintf('%o', $st['mode'] & 07777),
             'owner' => (posix_getpwuid($st['uid'])['name'] ?? $st['uid']) . ':' . (posix_getgrgid($st['gid'])['name'] ?? $st['gid']),
-            'text' => !str_contains($head, "\0") && mb_check_encoding($head, 'UTF-8')] + $s;
+            'text' => $text, 'lines' => $text && is_file($p) ? customs_lines($p) : null] + $s;
+}
+
+// The number of lines of a file (a last line without a newline counts).
+function customs_lines($p) {
+    [$rc, $n] = unbox_sh('wc -l < ' . escapeshellarg($p));
+    if ($rc !== 0) return null;
+    $size = filesize($p);
+    $last = $size ? (string)file_get_contents($p, false, null, $size - 1, 1) : "\n";
+    return (int)trim($n) + ($last === "\n" ? 0 : 1);
 }
 
 // A binary's kind, from its first bytes.

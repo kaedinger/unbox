@@ -110,23 +110,46 @@
   }
 
   // A folded section whose content is fetched when it's opened.
-  function lazy(summary, item, get, open) {
-    var d = el('details', 'out');
-    d.appendChild(el('summary', '', summary));
-    function fill() {
-      if (!d.open || d.dataset.filled) return;
-      d.dataset.filled = '1';
-      var p = el('p', 'muted', 'Loading\u2026');
-      d.appendChild(p);
-      loadFull(item).then(function (it) {
-        var node = get(it);
-        p.replaceWith(node || el('p', 'muted', '(not kept)'));
-      }).catch(function (e) { p.textContent = 'Couldn\'t load it: ' + e.message; });
+  // Buttons that show one thing at a time below them; a click on the one shown hides it.
+  // choices: [{ label, load: () => node or a promise of one, bad }]. lead: a node before
+  // the buttons (a member's line).
+  function viewer(choices, lead) {
+    var box = el('div', 'viewer'), bar = el('div', 'viewer-bar'), out = el('div', 'viewer-out'), cur = null;
+    out.hidden = true;
+    if (lead) bar.appendChild(lead);
+    function show(b) {
+      bar.querySelectorAll('button').forEach(function (x) { x.classList.toggle('on', x === b); });
+      cur = b;
+      out.hidden = !b;
+      if (!b) out.replaceChildren();
     }
-    d.addEventListener('toggle', fill);
-    if (open) { d.open = true; fill(); }
-    return d;
+    choices.forEach(function (c) {
+      var b = el('button', 'small' + (c.bad ? ' warn' : ''), c.label);
+      b.type = 'button';
+      b.addEventListener('click', function () {
+        if (cur === b) { show(null); return; }
+        show(b);
+        out.replaceChildren(el('p', 'muted', 'Loading\u2026'));
+        Promise.resolve().then(c.load).then(function (node) {
+          if (cur === b) out.replaceChildren(node || el('p', 'muted', '(not kept)'));
+        }, function (e) {
+          if (cur === b) out.replaceChildren(el('p', 'muted', 'Couldn\'t load it: ' + e.message));
+        });
+      });
+      bar.appendChild(b);
+    });
+    box.appendChild(bar);
+    box.appendChild(out);
+    return box;
   }
+
+  // One thing of a decided declaration, fetched on the first click (get: from the item).
+  function lazy(label, item, get) {
+    return viewer([{ label: label, load: function () { return loadFull(item).then(get); } }]);
+  }
+
+  function lineCount(text) { var n = text.split('\n').length; return text.slice(-1) === '\n' ? n - 1 : n; }
+  function linesLabel(n) { return n === null || n === undefined ? '' : ' (' + plural(n, 'line') + ')'; }
 
   function card(item, pending) {
     var st = item.state || {};
@@ -188,7 +211,7 @@
     var det = el('details', 'rundet'), key = item.id + ':' + part, sum = el('summary', 'mainline');
     sum.appendChild(line);
     det.appendChild(sum);
-    det.title = 'Click for the details';
+    sum.title = 'Click for the details';
     det.open = openRun[key] === true;
     det.addEventListener('toggle', function () { openRun[key] = det.open; });
     det.warn = function () { if (!(key in openRun)) det.open = true; };
@@ -290,7 +313,7 @@
       sc.appendChild(textBlock('script-text', view.script, flags));
       run.appendChild(sc);
     } else if (!pending && view.real) {
-      run.appendChild(lazy('The program, if it was a script', item, function (it) {
+      run.appendChild(lazy('view the program, if it was a script', item, function (it) {
         var v = (it.request || {}).view || {};
         if (step !== undefined) v = (v.steps || [])[step] || {};
         var s = v.script;
@@ -356,24 +379,22 @@
     else if (view.binary && str(view.kind).slice(-8) === ' archive') {
       // the archive is written as it is; what's in it, compared with the server
       if (pending) det.appendChild(archiveBlock(view.archive));
-      else det.appendChild(lazy('What\'s in the archive', item, function (it) {
+      else det.appendChild(lazy('view what\'s in the archive', item, function (it) {
         return archiveBlock(((it.request || {}).view || {}).archive);
       }));
-    } else if (!view.binary && !view.too_big) {
-      // the server diffs against an existing text file, else shows the whole file
-      var label = old.exists && old.text ? 'Changes against the file there now' : 'The whole file';
-      if (pending) {
-        var d;
-        if (view.diff) { d = inner('content', label, fileBad); d.appendChild(diffBlock(view.diff)); }
-        else if (view.text !== null && view.text !== undefined) {
-          d = inner('content', 'The whole file (' + plural(view.text.split('\n').length, 'line') + ')', fileBad);
-          d.appendChild(textBlock('script-text', view.text));
-        } else d = inner('content', '(no content to show)');
-        det.appendChild(d);
-      } else det.appendChild(lazy(label, item, function (it) {
-        var v = (it.request || {}).view || {};
-        return v.diff ? diffBlock(v.diff) : v.text !== null && v.text !== undefined ? textBlock('script-text', v.text) : null;
-      }));
+    } else {
+      // the changes against the file there now, the new file, the file as it is now
+      var kept = function (k, show) {
+        return function () { return loadFull(item).then(function (it) { var x = ((it.request || {}).view || {})[k]; return x ? show(x) : null; }); };
+      };
+      var choices = [], oldText = old.exists && old.text && !old.link && !old.dir;
+      if (!view.binary && !view.too_big && !view.same) {
+        if (pending ? view.diff : oldText) choices.push({ label: 'view the changes', load: kept('diff', diffBlock), bad: fileBad });
+        choices.push({ label: 'view the new file' + (pending && view.text ? linesLabel(lineCount(view.text)) : ''),
+                       load: kept('text', function (t) { return textBlock('script-text', t); }), bad: fileBad });
+      }
+      if (old.exists && !old.link && !old.dir) choices = choices.concat(serverFile(view.target || req.dst, 'file', old.lines));
+      if (choices.length) det.appendChild(viewer(choices));
     }
     if (fileBad || archBad || special || view.owner_ok === false || old.link || old.dir || view.plg_urls && view.plg_urls.length) det.warn();
     return put;
@@ -399,11 +420,11 @@
     det.appendChild(facts);
 
     if (sens.length) flags.list.push('This copies ' + plural(sens.length, 'path') + ' that may hold secrets or the server\'s '
-      + 'configuration: ' + sens.slice(0, 5).join(', ') + (sens.length > 5 ? ', \u2026' : '') + '.');
+      + 'configuration; they\'re marked below.');
     if (view.members) membersFlags(view.members, flags);
 
     if (pending) det.appendChild(getContent(view));
-    else det.appendChild(lazy('What was copied', item, function (it) { return getContent((it.request || {}).view || {}); }));
+    else det.appendChild(lazy('view what was copied', item, function (it) { return getContent((it.request || {}).view || {}); }));
     if (sens.length || membersBad(view.members)) det.warn();
     return get;
   }
@@ -442,7 +463,7 @@
   function archiveFlags(a, flags) {
     if (a.error) { flags.list.push('The archive: ' + a.error); return; }
     if (a.flagged) flags.list.push(plural(a.flagged, 'entry', 'entries') + ' in the archive need a look '
-      + '(absolute paths, "..", special files, hard links out, setuid/setgid): marked in the listing.');
+      + '(absolute paths, "..", special files, hard links out, setuid/setgid, writable by the group or everyone): marked in the listing.');
     if (a.note) flags.list.push(a.note);
     if (a.members) membersFlags(a.members, flags);
   }
@@ -452,7 +473,8 @@
     var box = el('div', 'content');
     if (a.error) { box.appendChild(el('p', 'muted', a.error)); return box; }
     box.appendChild(el('div', 'label', 'What\'s in the archive: ' + plural(a.count, 'entry', 'entries')
-      + ', ' + bytes(a.size) + ' unpacked. It\'s written as it is; files are compared with the same path on the server.'));
+      + ', ' + bytes(a.size) + ' unpacked. It\'s written as it is, not unpacked; its files are compared with the same path under /, '
+      + 'where installpkg unpacks a package.'));
     box.appendChild(entriesBlock(a.entries || [], []));
     if (a.members) box.appendChild(membersBlock(a.members, []));
     return box;
@@ -473,18 +495,15 @@
       pre.appendChild(s);
       pre.appendChild(document.createTextNode('\n'));
     });
-    var d = inner('listing', 'Listing (' + plural(entries.length, 'entry', 'entries')
-      + (bad ? ', ' + bad + ' marked' : '') + ')', bad > 0);
-    d.appendChild(pre);
-    return d;
+    return viewer([{ label: 'view the listing (' + plural(entries.length, 'entry', 'entries')
+      + (bad ? ', ' + bad + ' marked' : '') + ')', load: function () { return pre; }, bad: bad > 0 }]);
   }
 
-  // Every file: a diff against the server, its text, or its kind and hash. Closed at first;
-  // the ones with something to look at (or sensitive) in red.
+  // Every file, one line each (in red when it has something to look at, or is sensitive),
+  // with buttons for its changes against the server, its text, the server's file now.
   function membersBlock(members, sens) {
     var box = el('div', 'members');
     members.forEach(function (m) {
-      var d = el('details', 'member');
       var what = m.kind === 'link' ? 'a link' : m.same ? 'the same as on the server'
         : m.diff ? 'changes a file on the server' : m.old && m.old.exists ? 'replaces a file on the server'
         : m.server && m.old ? 'new on the server' : bytes(m.size);
@@ -493,50 +512,54 @@
       if (memberBad(m)) what += m.nonascii ? ' · ' + plural(m.nonascii, 'character') + ' outside ASCII'
         : m.hidden ? ' · too big to show' : '';
       if (sensitive(sens, m.path)) what += ' · may hold secrets';
-      var sum = el('summary', m.doinst ? 'm-doinst' : memberBad(m) || sensitive(sens, m.path) ? 'bad' : '');
-      sum.appendChild(mixed(m.kind === 'link' ? [m.path, ARROW, m.link] : [m.path])[0]);
-      sum.appendChild(document.createTextNode('  \u00b7 ' + what));
-      d.appendChild(sum);
-      if (m.diff) d.appendChild(diffBlock(m.diff));
-      else if (m.text !== null && m.text !== undefined) d.appendChild(textBlock('script-text', m.text));
-      else if (m.hidden) d.appendChild(el('p', 'muted', 'Too big to show here (' + bytes(m.size) + ').'));
-      box.appendChild(d);
+      var line = el('span', 'member-line' + (m.doinst ? ' m-doinst' : memberBad(m) || sensitive(sens, m.path) ? ' bad' : ''));
+      line.appendChild(mixed(m.kind === 'link' ? [m.path, ARROW, m.link] : [m.path])[0]);
+      line.appendChild(document.createTextNode('  \u00b7 ' + what));
+      var choices = [];
+      if (m.diff) choices.push({ label: 'view the changes', load: function () { return diffBlock(m.diff); } });
+      if (m.text !== null && m.text !== undefined) {
+        var n = lineCount(m.text);
+        choices.push({ label: 'view the file' + linesLabel(n), load: function () { return textBlock('script-text', m.text); } });
+        if (n > 100) choices.push({ label: 'view the last 100 lines', load: function () {
+          return textBlock('script-text', m.text.replace(/\n$/, '').split('\n').slice(-100).join('\n') + '\n');
+        } });
+      }
+      // the file on the server now (its own last lines only when there's no copy here to show them)
+      if (m.server && m.old && m.old.exists && !m.old.dir)
+        choices = choices.concat(serverFile(m.server, 'file', m.old.lines).slice(0, m.text !== null && m.text !== undefined ? 1 : 2));
+      box.appendChild(viewer(choices, line));
     });
     return box;
   }
 
   // A server path from a command's arguments: its content as it is now, on request; the
   // same button hides it again.
-  function fileLink(f) {
-    var box = el('span', 'filelink'), out = null;
-    var label = 'view the ' + f.type + ' as it is now';
-    var b = el('button', 'small', label);
-    b.type = 'button';
-    b.addEventListener('click', function () {
-      if (out) {
-        out.hidden = !out.hidden;
-        b.textContent = out.hidden ? label : 'hide the ' + f.type;
-        return;
-      }
-      b.disabled = true;
-      post({ action: 'customs_file', path: f.path }).then(function (r) {
+  // A path on the server, as it is now (fetched on click): the whole file, its last 100
+  // lines when it has more, or a folder's listing.
+  function serverFile(path, what, lines) {
+    function load(tail) {
+      return post({ action: 'customs_file', path: path, tail: tail || 0 }).then(function (r) {
         if (!r.ok) throw new Error(r.message);
         var s = r.state || {}, info = [];
         if (s.link) info.push('a link to ' + s.link + (r.real ? ' (' + r.real + ')' : ' (to nothing)'));
-        if (r.size !== undefined) info.push(bytes(r.size) + ', ' + r.kind + ', sha256 ' + r.sha256);
+        if (r.size !== undefined) info.push(bytes(r.size) + ', ' + r.kind + linesLabel(r.lines) + ', sha256 ' + r.sha256);
         if (s.mode) info.push('mode ' + s.mode + ', owner ' + s.owner);
-        out = el('div', 'fileview');
-        out.appendChild(el('p', 'muted', info.join(' \u00b7 ')));
-        if (r.listing) out.appendChild(textBlock('script-text', r.listing));
-        else if (r.text !== null && r.text !== undefined) out.appendChild(textBlock('script-text', r.text));
-        else if (r.kind === 'text') out.appendChild(el('p', 'muted', 'Too big to show here.'));
-        box.appendChild(out);
-        b.disabled = false;
-        b.textContent = 'hide the ' + f.type;
-      }).catch(function (e) { b.disabled = false; b.textContent = 'couldn\'t load it: ' + e.message; });
-    });
-    box.appendChild(b);
-    return box;
+        var box = el('div', 'fileview');
+        box.appendChild(el('p', 'muted', info.join(' \u00b7 ')));
+        if (r.listing) box.appendChild(textBlock('script-text', r.listing));
+        else if (r.text !== null && r.text !== undefined) box.appendChild(textBlock('script-text', r.text));
+        else if (r.kind === 'text') box.appendChild(el('p', 'muted', 'Too big to show here; the last 100 lines are.'));
+        return box;
+      });
+    }
+    var choices = [{ label: 'view the ' + what + ' as it is now' + linesLabel(lines), load: function () { return load(0); } }];
+    if (what !== 'folder' && lines > 100)
+      choices.push({ label: 'view the last 100 lines', load: function () { return load(100); } });
+    return choices;
+  }
+
+  function fileLink(f) {
+    return viewer(serverFile(f.path, f.type, f.lines));
   }
 
   function str(s) { return s === null || s === undefined ? '' : String(s); }
@@ -652,7 +675,7 @@
       box.appendChild(el('p', 'muted', 'took ' + r.seconds + ' s' + (r.truncated ? '; output cut at 1 MB' : '')));
       ['stdout', 'stderr'].forEach(function (k) {
         if (!r[k + '_bytes']) return;
-        box.appendChild(lazy(k + ' (' + bytes(r[k + '_bytes']) + ')', item, function (it) {
+        box.appendChild(lazy('view ' + k + ' (' + bytes(r[k + '_bytes']) + ')', item, function (it) {
           var t = (it.result || {})[k];
           return t ? textBlock('out-text', t) : null;
         }, (item.request || {}).type === 'put'));

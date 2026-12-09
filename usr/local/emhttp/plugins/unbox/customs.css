@@ -72,12 +72,7 @@ button:disabled { opacity: .5; cursor: default; }
 .entries { font-size: 12px; white-space: pre; overflow-x: auto; overflow-wrap: normal; }
 .e-bad { color: var(--bad); font-weight: 700; }
 .members { margin-top: 6px; }
-.member { margin: 2px 0; }
-.member > summary { font: 13px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--fg); overflow-wrap: anywhere; }
-.member > summary.m-doinst { color: var(--bad); font-weight: 700; }
-.member > pre, .member > p { margin: 4px 0 8px 18px; }
 .urls { margin: 4px 0 8px; padding-left: 24px; font: 13px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
-.filelink { display: block; margin: 4px 0 8px; }
 .fileview p { margin: 0 0 4px; }
 .batchline, .autoline { margin: 6px 0 0; font-size: 13px; font-weight: 600; color: var(--accent); }
 .step { margin: 10px 0 0; padding-left: 10px; border-left: 3px solid var(--line); }
@@ -157,3 +152,12 @@ button.small.icon:hover { border-color: var(--bad); }
 @media (prefers-color-scheme: dark) {
   .d-add { background: #1f3a2a; color: #9be0b4; } .d-del { background: #4a2222; color: #ffb3b3; }
 }
+/* buttons that show one thing at a time (a file, its changes, a listing, an output) */
+.viewer { margin: 6px 0; }
+.viewer-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.viewer-bar button.on { color: var(--fg); border-color: var(--fg); background: var(--code); }
+.viewer-bar button.warn { color: var(--bad); border-color: var(--bad); }
+.viewer-out { margin: 6px 0 10px; }
+.members .viewer { margin: 2px 0; }
+.member-line { font: 13px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; margin-right: 6px; }
+.member-line.m-doinst { color: var(--bad); font-weight: 700; }

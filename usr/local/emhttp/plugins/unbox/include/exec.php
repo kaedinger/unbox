@@ -134,7 +134,8 @@ case 'customs_item':
 
 case 'customs_file':
     require_once __DIR__ . '/customs.php';
-    echo json_encode(customs_file_view($_POST['path'] ?? ''), JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    echo json_encode(customs_file_view($_POST['path'] ?? '', min(10000, max(0, (int)($_POST['tail'] ?? 0)))),
+                     JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
     exit;
 
 case 'customs_cmds':
