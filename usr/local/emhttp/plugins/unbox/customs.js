@@ -719,9 +719,187 @@
     m.hidden = !text;
   }
 
-  // "not saved" next to the heading while the editor differs from the saved file
-  function markUnsaved() {
-    document.getElementById('cu-cmds-unsaved').hidden = document.getElementById('cu-cmds-text').value === cmdsLoaded;
+  // After every change of the editor's text: "not saved" next to the heading while it
+  // differs from the saved file, the command list, the help highlight.
+  // Save is filled only while there's something to save.
+  function cmdsChanged() {
+    var same = document.getElementById('cu-cmds-text').value === cmdsLoaded, save = document.getElementById('cu-cmds-save');
+    document.getElementById('cu-cmds-unsaved').hidden = same;
+    save.classList.toggle('approve', !same);
+    save.classList.toggle('plain', same);
+    markRange(null);
+    renderNav();
+    helpHere(true);
+  }
+
+  // A highlight behind the editor's text (the editor's background is transparent, the
+  // layer below has the same text and font, invisible): marks [from, to) without selecting
+  // it, so typing can't replace it. Cleared when the text changes.
+  function markRange(r) {
+    var back = document.getElementById('cu-cmds-back'), ta = document.getElementById('cu-cmds-text');
+    back.replaceChildren();
+    if (!r) return;
+    var t = ta.value;
+    back.appendChild(document.createTextNode(t.slice(0, r[0])));
+    back.appendChild(el('mark', '', t.slice(r[0], r[1])));
+    back.appendChild(document.createTextNode(t.slice(r[1]) + '\n '));
+    syncBack();
+  }
+  function syncBack() {
+    var back = document.getElementById('cu-cmds-back'), ta = document.getElementById('cu-cmds-text');
+    back.scrollTop = ta.scrollTop;
+    back.scrollLeft = ta.scrollLeft;
+  }
+
+  // A forgiving pass over JSON that may be broken while it's typed: the containers open at
+  // `stop` (each with its start, current key or index) and the string `stop` is in.
+  // onKey(stack, key, at) is called for every object key on the way.
+  function scanJson(text, stop, onKey) {
+    var st = [], i = 0, end = stop == null ? text.length : stop, str = null;
+    while (i < text.length && i < end) {
+      var c = text[i], top = st[st.length - 1];
+      if (c === '"') {
+        var j = i + 1;
+        while (j < text.length && text[j] !== '"' && text[j] !== '\n') j += text[j] === '\\' ? 2 : 1;
+        var s = text.slice(i + 1, j), isKey = !!(top && top.t === 'o' && top.expect);
+        if (isKey) { top.key = s; if (onKey) onKey(st, s, i); }
+        if (stop != null && stop > i && stop <= j) { str = { text: s, key: isKey }; break; }
+        i = j + 1;
+        continue;
+      }
+      if (c === '{' || c === '[') st.push({ t: c === '{' ? 'o' : 'a', at: i, key: null, expect: c === '{', idx: 0 });
+      else if (c === '}' || c === ']') st.pop();
+      else if (c === ':' && top && top.t === 'o') top.expect = false;
+      else if (c === ',' && top) { if (top.t === 'o') { top.expect = true; top.key = null; } else top.idx++; }
+      i++;
+    }
+    return { stack: st, str: str };
+  }
+
+  // where the container opening at `at` closes (or the end of the text)
+  function closeOf(text, at) {
+    var d = 0, i = at;
+    for (; i < text.length; i++) {
+      var c = text[i];
+      if (c === '"') { i++; while (i < text.length && text[i] !== '"' && text[i] !== '\n') i += text[i] === '\\' ? 2 : 1; }
+      else if (c === '{' || c === '[') d++;
+      else if ((c === '}' || c === ']') && --d === 0) break;
+    }
+    return Math.min(i, text.length - 1);
+  }
+
+  // the "type" of the parameter object starting at `at`
+  function paramType(text, at) {
+    var m = /"type"\s*:\s*"([a-z]+)"/.exec(text.slice(at, closeOf(text, at) + 1));
+    return m ? m[1] : null;
+  }
+
+  var CMD_KEYS = ['about', 'params', 'steps', 'auto', 'sandboxes', 'timeout'];
+  var STEP_KEYS = ['argv', 'cwd', 'timeout', 'continue'];
+
+  // The help rows (data-h) for the cursor at `pos`: most specific first.
+  // Levels: 0 the file, 1 "commands", 2 a command, 3 its params/steps, 4 a parameter/step.
+  function helpKeys(text, pos) {
+    var r = scanJson(text, pos), st = r.stack, L = st.length;
+    var k = function (d) { return st[d].t === 'o' ? st[d].key : st[d].idx; };
+    if (L === 0) return ['sec.file'];
+    if (k(0) !== 'commands') return ['sec.top'];
+    if (L === 1) return ['top.commands'];
+    if (L === 2) return ['top.names'];
+    var area = k(2);
+    if (L === 3) return CMD_KEYS.indexOf(area) >= 0 ? ['cmd.' + area] : ['sec.cmd'];
+    if (area === 'params') {
+      if (L === 4) return ['cmd.params', 'sec.param'];
+      var out = [], pk = k(4), ty = paramType(text, st[4].at);
+      if (['type', 'about', 'default'].indexOf(pk) >= 0) out.push('param.' + pk);
+      if (ty) out.push('type.' + ty);
+      if (!out.length) out.push('sec.param');
+      return out;
+    }
+    if (area === 'steps') {
+      if (L === 4) return ['cmd.steps', 'sec.step'];
+      if (st[4].t === 'a' || k(4) === 'argv') {
+        return r.str && /\{[a-z][a-z0-9_]*\}/.test(r.str.text) ? ['ph', 'step.argv'] : ['step.argv'];
+      }
+      return STEP_KEYS.indexOf(k(4)) >= 0 ? ['step.' + k(4)] : ['sec.step'];
+    }
+    return CMD_KEYS.indexOf(area) >= 0 ? ['cmd.' + area] : ['sec.cmd'];
+  }
+
+  // Highlights the help rows for where the cursor is (only while the help is shown) and
+  // scrolls the first of them into view inside the help column.
+  var helpSig = '';
+  function helpHere(force) {
+    var help = document.getElementById('cu-help'), ta = document.getElementById('cu-cmds-text');
+    if (help.hidden) return;
+    var keys = helpKeys(ta.value, ta.selectionStart), sig = keys.join(' ');
+    if (sig === helpSig && !force) return;
+    helpSig = sig;
+    help.querySelectorAll('.hl').forEach(function (e) { e.classList.remove('hl'); });
+    var first = null;
+    keys.forEach(function (key) {
+      var e = help.querySelector('[data-h="' + key + '"]');
+      if (e) { e.classList.add('hl'); first = first || e; }
+    });
+    if (!first) return;
+    var top = first.getBoundingClientRect().top - help.getBoundingClientRect().top + help.scrollTop;
+    if (top < help.scrollTop || top + first.offsetHeight > help.scrollTop + help.clientHeight)
+      help.scrollTop = Math.max(0, top - help.clientHeight / 3);
+  }
+
+  function setHelp(on) {
+    var help = document.getElementById('cu-help');
+    help.hidden = !on;
+    document.getElementById('cu-cmds-grid').classList.toggle('with-help', on);
+    document.getElementById('cu-help-toggle').setAttribute('aria-expanded', on ? 'true' : 'false');
+    try { localStorage.setItem('unbox-customs-help', on ? '1' : '0'); } catch (e) {}
+    helpHere(true);
+  }
+
+  // The command list right of the editor, sorted by name; a click selects the name in
+  // the editor. Names come from the forgiving scan, so the list works while the JSON is
+  // broken; the marks need valid JSON.
+  function renderNav() {
+    var ta = document.getElementById('cu-cmds-text'), ul = document.getElementById('cu-cmds-list'), text = ta.value;
+    var names = [], cmds = null;
+    scanJson(text, null, function (st, key, at) {
+      if (st.length === 2 && st[0].key === 'commands') names.push({ name: key, at: at });
+    });
+    try { cmds = JSON.parse(text).commands; } catch (e) {}
+    if (!cmds || typeof cmds !== 'object') cmds = {};
+    names.sort(function (a, b) { return a.name < b.name ? -1 : a.name > b.name ? 1 : a.at - b.at; });
+    ul.replaceChildren();
+    if (!names.length) ul.appendChild(el('li', 'none', 'None yet.'));
+    names.forEach(function (c) {
+      var info = Object.prototype.hasOwnProperty.call(cmds, c.name) ? cmds[c.name] : null;
+      var b = el('button');
+      b.type = 'button';
+      b.appendChild(el('span', '', c.name));
+      if (info && info.auto === true) b.appendChild(el('span', 'auto', 'auto'));
+      var tip = [];
+      if (info && Array.isArray(info.sandboxes) && info.sandboxes.length) tip.push('Limited to: ' + info.sandboxes.join(', '));
+      if (info && Array.isArray(info.steps) && info.steps.length > 1) tip.push(info.steps.length + ' steps');
+      if (tip.length) b.title = tip.join('\n');
+      b.addEventListener('click', function () { jumpTo(c.at, c.name); });
+      var li = el('li');
+      li.appendChild(b);
+      ul.appendChild(li);
+    });
+  }
+
+  // Puts the cursor on the name at `at` (its opening quote), marks the whole command from
+  // its name to its closing brace and scrolls it near the top of the editor.
+  function jumpTo(at, name) {
+    var ta = document.getElementById('cu-cmds-text'), t = ta.value;
+    var line = t.slice(0, at).split('\n').length - 1;
+    var lh = parseFloat(getComputedStyle(ta).lineHeight) || 18;
+    var open = t.slice(at).search(/[{[]/);
+    ta.focus({ preventScroll: true });
+    ta.setSelectionRange(at + 1, at + 1);
+    ta.scrollTop = Math.max(0, (line - 2) * lh);
+    ta.scrollLeft = 0;
+    markRange([at, open < 0 ? at + name.length + 2 : closeOf(t, at + open) + 1]);
+    helpHere();
   }
 
   // release: Reload, which also ends a hold on "auto" left by a failed save
@@ -729,7 +907,7 @@
     return post({ action: 'customs_cmds', release: release === true ? '1' : '' }).then(function (r) {
       document.getElementById('cu-cmds-text').value = cmdsLoaded = r.text;
       document.getElementById('cu-cmds-held').hidden = !r.held;
-      markUnsaved();
+      cmdsChanged();
       document.getElementById('cu-cmds-file').textContent = r.file + (r.saved ? '' : ' (not saved yet: these are the defaults)');
       cmdsMsg(r.errors.length ? 'The saved file has errors, so no custom command works:\n' + r.errors.join('\n') : '', r.errors.length > 0);
     }).catch(function (e) { cmdsMsg('Couldn\'t load them: ' + e.message, true); });
@@ -760,7 +938,7 @@
     while (j.commands[name]) name = base + '-' + n++;
     j.commands[name] = obj;
     ta.value = JSON.stringify(j, null, 2);
-    markUnsaved();
+    cmdsChanged();
     var det = document.getElementById('cu-cmds');
     det.open = true;
     cmdsMsg('Added "' + name + '": rename it, check it, then save.', false);
@@ -818,7 +996,15 @@
   document.getElementById('cu-cmds-reload').addEventListener('click', function () {
     loadCmds(true).then(function () { lastSig = ''; refresh(); });
   });
-  document.getElementById('cu-cmds-text').addEventListener('input', markUnsaved);
+  var cmdsText = document.getElementById('cu-cmds-text');
+  cmdsText.addEventListener('input', cmdsChanged);
+  cmdsText.addEventListener('scroll', syncBack);
+  ['keyup', 'mouseup', 'focus'].forEach(function (ev) { cmdsText.addEventListener(ev, function () { helpHere(); }); });
+  document.addEventListener('selectionchange', function () { if (document.activeElement === cmdsText) helpHere(); });
+  document.getElementById('cu-help-toggle').addEventListener('click', function () {
+    setHelp(document.getElementById('cu-help').hidden);
+  });
+  try { setHelp(localStorage.getItem('unbox-customs-help') === '1'); } catch (e) { setHelp(false); }
   document.getElementById('cu-always').addEventListener('toggle', loadAlways);
   loadCmds();
   loadAlways();

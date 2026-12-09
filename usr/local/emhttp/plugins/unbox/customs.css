@@ -1,12 +1,12 @@
 /* Unbox Customs - the window */
 :root {
   --bg: #f4f4f2; --fg: #1d1d1b; --muted: #6b6b66; --card: #fff; --line: #d9d9d4;
-  --accent: #2b6cb0; --ok: #2f855a; --bad: #c53030; --tok-bg: #fde2e2; --code: #f0f0ec;
+  --accent: #2b6cb0; --ok: #2f855a; --bad: #c53030; --tok-bg: #fde2e2; --code: #f0f0ec; --hl: #e3edf9;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #1b1b1a; --fg: #e6e6e1; --muted: #9a9a93; --card: #252523; --line: #3a3a37;
-    --accent: #63a4ff; --ok: #5cc28a; --bad: #ff6b6b; --tok-bg: #5a1f1f; --code: #2e2e2b;
+    --accent: #63a4ff; --ok: #5cc28a; --bad: #ff6b6b; --tok-bg: #5a1f1f; --code: #2e2e2b; --hl: #1f3550;
   }
 }
 * { box-sizing: border-box; }
@@ -18,7 +18,8 @@ h2 { margin: 28px 0 8px; font-size: 15px; color: var(--muted); }
 #cu-status { font-weight: 600; }
 #cu-status.open { color: var(--ok); }
 #cu-status.closed { color: var(--muted); }
-main { padding: 16px 20px 40px; max-width: 1100px; }
+main { padding: 16px 20px 40px; }
+main > :not(#cu-cmds) { max-width: 1100px; }
 .empty { color: var(--muted); }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; margin: 0 0 12px; }
 .card-pending { border-left: 4px solid var(--accent); }
@@ -76,8 +77,45 @@ button:disabled { opacity: .5; cursor: default; }
 #cu-always > summary, #cu-cmds > summary { display: flex; align-items: center; gap: 12px; }
 #cu-always > summary h2, #cu-cmds > summary h2 { margin: 0; display: inline; }
 .always-row { margin: 8px 0; padding: 8px 10px; background: var(--card); border: 1px solid var(--line); border-radius: 6px; }
-#cu-cmds-text { width: 100%; font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 8px;
-  border: 1px solid var(--line); border-radius: 4px; background: var(--card); color: var(--fg); }
+.cmds-bar { margin: 8px 0 6px; }
+#cu-help-toggle::before { content: "\25B8  "; }
+#cu-help-toggle[aria-expanded="true"]::before { content: "\25BE  "; }
+#cu-help-toggle:hover { color: var(--fg); border-color: var(--fg); }
+#cu-cmds-grid { display: grid; grid-template-columns: minmax(0, 1fr) 180px; gap: 10px; height: 34em; resize: vertical;
+  overflow: hidden; min-height: 12em; }
+#cu-cmds-grid.with-help { grid-template-columns: 420px minmax(0, 1fr) 180px; }
+#cu-help { position: relative; overflow: auto; font-size: 13px; padding: 0 8px 8px 0; border-right: 1px solid var(--line); }
+#cu-help p { margin: 0 0 8px; padding: 2px 4px; border-radius: 3px; }
+#cu-help h3 { margin: 14px 0 4px; font-size: 13px; padding: 1px 4px; border-radius: 3px; }
+#cu-help table { width: 100%; border-collapse: collapse; margin: 0 0 8px; }
+#cu-help th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 600; padding: 2px 4px; }
+#cu-help td { vertical-align: top; padding: 3px 4px; border-top: 1px solid var(--line); }
+#cu-help td:first-child { white-space: nowrap; }
+#cu-help .hl, #cu-help tr.hl td { background: var(--hl); }
+#cu-help p.hl, #cu-help h3.hl, #cu-help tr.hl td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+#cu-cmds-edit { position: relative; min-width: 0; background: var(--card); border-radius: 4px; }
+#cu-cmds-text, #cu-cmds-back { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; white-space: pre;
+  overflow-wrap: normal; tab-size: 8; font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  padding: 8px; border: 1px solid transparent; border-radius: 4px; }
+#cu-cmds-back { overflow: hidden; padding-right: 40px; padding-bottom: 40px; background: transparent; color: transparent; pointer-events: none; }
+#cu-cmds-back mark { background: var(--hl); color: transparent; border-radius: 2px; }
+#cu-cmds-text { resize: none; overflow: auto; border-color: var(--line); background: transparent; color: var(--fg); }
+.plain { background: transparent; color: var(--fg); border-color: var(--line); }
+#cu-cmds-nav { overflow: auto; }
+#cu-cmds-nav .label { margin-top: 0; }
+#cu-cmds-list { list-style: none; margin: 0; padding: 0; }
+#cu-cmds-list li { margin: 0; }
+#cu-cmds-list button { display: flex; width: 100%; gap: 6px; align-items: baseline; padding: 3px 6px; border-radius: 3px;
+  background: transparent; color: var(--fg); font: 13px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  text-align: left; overflow-wrap: anywhere; }
+#cu-cmds-list button:hover { background: var(--code); }
+#cu-cmds-list .auto { margin-left: auto; font: 600 11px system-ui, sans-serif; color: var(--ok); }
+#cu-cmds-list .none { color: var(--muted); font-size: 13px; }
+@media (max-width: 760px) {
+  #cu-cmds-grid, #cu-cmds-grid.with-help { grid-template-columns: 1fr; grid-template-rows: auto; height: auto; resize: none; }
+  #cu-help { max-height: 22em; border-right: 0; }
+  #cu-cmds-edit { height: 26em; }
+}
 #cu-cmds .buttons { align-items: flex-start; }
 #cu-cmds-msg { margin: 0; align-self: center; background: transparent; padding: 0 0 0 6px; white-space: pre-wrap; }
 code { font: 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--code); padding: 0 3px; border-radius: 3px; }
