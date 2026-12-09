@@ -225,14 +225,28 @@ function customs_watch($name) {
     file_put_contents(customs_dir($name) . '/watch.pid', getmypid());
     $n = 0;
     while (customs_is_open($name)) {
-        customs_poll($name);
+        customs_poll($name, $n === 0);
         if ($n++ % 900 === 0) customs_cleanup($name);  // about every 30 minutes
         sleep(2);
     }
 }
 
+// Every id the watcher has taken (a declaration, a batch, an invalid one) gets a marker in
+// <stage>/<name>/.seen, so it's taken exactly once: Claude's helper deletes its file in
+// ~/.customs/in only when it sees the receipt, and a stage folder can be gone (a batch has
+// none of its own, Remove deletes them).
+function customs_seen($name, $id, $mark = false) {
+    $d = CUSTOMS_STAGE . "/$name/.seen";
+    if (!$mark) return is_file("$d/$id");
+    @mkdir($d, 0700, true);
+    touch("$d/$id");
+    return true;
+}
+
 // Fetches ~/.customs/in, snapshots every new declaration, answers invalid ones at once.
-function customs_poll($name) {
+// $first: the watcher's first pass. A declaration already there was made before it ran
+// (Customs is closed, or was restarting): it's answered, not shown.
+function customs_poll($name, $first = false) {
     $c = customs_sandbox($name);
     if (!$c || empty($c['State']['Running'])) return;
     $t = sys_get_temp_dir() . '/unbox-customs-in-' . bin2hex(random_bytes(6));
@@ -245,15 +259,27 @@ function customs_poll($name) {
         [, $names] = unbox_sh('tar -tf ' . escapeshellarg("$t/in.tar"));
         $want = [];
         foreach (explode("\n", $names) as $m)
-            if (preg_match('#^in/([0-9a-z][0-9a-z-]{0,47})\.json$#', $m, $x) && !is_dir(customs_stage($name, $x[1])))
+            if (preg_match('#^in/([0-9a-z][0-9a-z-]{0,47})\.json$#', $m, $x)
+                && !customs_seen($name, $x[1]) && !is_dir(customs_stage($name, $x[1])))
                 $want[$x[1]] = $m;
         if (!$want) return;
+        if ($first) {
+            foreach (array_keys($want) as $id) {
+                customs_seen($name, $id, true);
+                customs_log($name, $id, 'not-taken', ['message' => 'there before the watcher started']);
+                customs_answer($name, $id, ['status' => 'invalid', 'message' => 'Customs was closed or restarting when this '
+                    . 'was declared, so the user never saw it. Declare it again if it is still needed.']);
+            }
+            return;
+        }
         mkdir("$t/x", 0700);
         unbox_sh('tar -xf ' . escapeshellarg("$t/in.tar") . ' -C ' . escapeshellarg("$t/x")
             . ' --no-same-owner --no-same-permissions -- ' . implode(' ', array_map('escapeshellarg', $want)));
         $pending = customs_status($name)['pending'];
         $acks = [];
+        $new = 0;   // declarations now waiting for the user
         foreach ($want as $id => $m) {
+            customs_seen($name, $id, true);
             $f = "$t/x/$m";
             $err = null;
             // a symlink (or anything else that isn't a plain file) is never read
@@ -267,14 +293,14 @@ function customs_poll($name) {
                 if ($err) customs_take($name, $id, null, $err);
                 else foreach ($req['items'] as $i => $one)
                     if (customs_take($name, "$id-" . ($i + 1), $one, null,
-                                     ['batch' => $id, 'n' => $i + 1, 'of' => count($req['items']), 'batch_why' => $req['why']])) $pending++;
-            } elseif (customs_take($name, $id, $req, $err)) $pending++;
+                                     ['batch' => $id, 'n' => $i + 1, 'of' => count($req['items']), 'batch_why' => $req['why']])) { $pending++; $new++; }
+            } elseif (customs_take($name, $id, $req, $err)) { $pending++; $new++; }
             // "auto": approved in advance, nobody is asked
             $auto = !empty(customs_state($name, $id)['auto']);
             $acks[".customs/out/$id.ack"] = [$auto ? "auto\n" : "received\n", 0600];
         }
         if ($acks) customs_put($name, $acks);
-        if ($pending > 0 && count($acks)) customs_notify($name, $pending);
+        if ($new > 0) customs_notify($name, $pending);
     } finally {
         unbox_sh('rm -rf ' . escapeshellarg($t));
     }
