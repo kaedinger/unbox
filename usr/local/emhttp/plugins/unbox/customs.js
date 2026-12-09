@@ -982,22 +982,30 @@
       document.getElementById('cu-always-n').textContent = es.length;
       L.replaceChildren();
       if (!es.length) L.appendChild(el('p', 'muted', 'None. "Always approve" on a run card adds one.'));
+      // alphabetical by command line
+      var line = function (e) { return e.argv.map(quote).join(' '); };
+      es.sort(function (a, b) { return line(a) < line(b) ? -1 : line(a) > line(b) ? 1 : 0; });
       es.forEach(function (e) {
-        var row = el('div', 'always-row');
+        var row = el('div', 'always-row'), head = el('div', 'always-head');
         var what = el('pre', 'cmdline');
         what.appendChild(mixed([e.argv.map(quote).join(' ')])[0]);
-        row.appendChild(what);
+        head.appendChild(what);
+        var rm = el('button', 'small icon');
+        rm.type = 'button';
+        rm.appendChild(trashIcon());
+        rm.setAttribute('aria-label', 'Remove');
+        rm.title = 'Remove automatic approval';
+        rm.addEventListener('click', function () {
+          post({ action: 'customs_approved_remove', key: e.key }).then(function (x) { if (!x.ok) alert(x.message); loadAlways(); });
+        });
+        head.appendChild(rm);
+        row.appendChild(head);
         var facts = factList();
         facts.add('folder', e.cwd);
         facts.add('program', e.program + ', sha256 ' + e.sha256);
         e.files.forEach(function (f) { facts.add('pinned', f.path + (f.sha256 ? ', sha256 ' + f.sha256 : ' (path only)')); });
         facts.add('since', when(e.added));
         row.appendChild(facts);
-        var rm = el('button', 'small', 'Remove');
-        rm.addEventListener('click', function () {
-          post({ action: 'customs_approved_remove', key: e.key }).then(function (x) { if (!x.ok) alert(x.message); loadAlways(); });
-        });
-        row.appendChild(rm);
         L.appendChild(row);
       });
     }).catch(function () {});

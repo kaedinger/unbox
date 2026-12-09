@@ -76,6 +76,8 @@ button:disabled { opacity: .5; cursor: default; }
 #cu-always, #cu-cmds { margin-top: 28px; }
 #cu-always > summary, #cu-cmds > summary { display: flex; align-items: center; gap: 12px; }
 #cu-always > summary h2, #cu-cmds > summary h2 { margin: 0; display: inline; }
+.always-head { display: flex; align-items: center; gap: 8px; }
+.always-head > pre { flex: 1; min-width: 0; }
 .always-row { margin: 8px 0; padding: 8px 10px; background: var(--card); border: 1px solid var(--line); border-radius: 6px; }
 .cmds-bar { margin: 8px 0 6px; }
 #cu-help-toggle::before { content: "\25B8  "; }
