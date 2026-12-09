@@ -19,7 +19,20 @@ h2 { margin: 28px 0 8px; font-size: 15px; color: var(--muted); }
 #cu-status.open { color: var(--ok); }
 #cu-status.closed { color: var(--muted); }
 main { padding: 16px 20px 40px; }
-main > :not(#cu-cmds) { max-width: 1100px; }
+main > :not(#cu-cmds):not(#cu-pending) { max-width: 1100px; }
+#cu-root { margin-left: auto; font-size: 13px; font-weight: 600; color: var(--bad); }
+.mainline { display: flex; align-items: flex-start; gap: 16px; }
+.mainline > :first-child { flex: 1; min-width: 0; }
+.card-head > .reason { margin-left: auto; max-width: 60%; text-align: right; white-space: pre-wrap; overflow-wrap: anywhere; }
+.card-head > .reason + .card-state { margin-left: 0; }
+.mainline > .label { margin-top: 10px; }
+.rundet > summary { list-style: none; color: var(--fg); font-size: 14px; }
+.rundet > summary::-webkit-details-marker { display: none; }
+.rundet > summary > .cmdline::before { content: "\25B8  "; color: var(--muted); }
+.rundet[open] > summary > .cmdline::before { content: "\25BE  "; }
+.rundet > .facts { margin-left: 10px; }
+.refusing { display: flex; gap: 10px; margin-left: auto; flex: 0 1 32em; }
+.refusing > .note { flex: 1; min-width: 8em; width: auto; }
 .empty { color: var(--muted); }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; margin: 0 0 12px; }
 .card-pending { border-left: 4px solid var(--accent); }

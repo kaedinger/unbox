@@ -25,6 +25,7 @@ header('Referrer-Policy: no-referrer');
 <header>
   <h1>Unbox Customs<span id="cu-name"><?= $ok ? ' - ' . $h($name) : '' ?></span></h1>
   <div id="cu-status"><?= $ok ? 'loading…' : 'No such sandbox.' ?></div>
+  <div id="cu-root">Approved commands run as root on the server</div>
 </header>
 <main>
   <section id="cu-pending"></section>
