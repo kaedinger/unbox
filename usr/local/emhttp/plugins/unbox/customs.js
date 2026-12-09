@@ -181,11 +181,26 @@
     return c;
   }
 
-  // The card's main line (a run's, a custom command's: the summary of its details).
-  function mainLine(line, tag) {
-    var row = el(tag || 'div', 'mainline');
-    row.appendChild(line);
-    return row;
+  // The card's main line as the summary of its details, which open with a click on it.
+  // Whether the user opened or closed them is kept across redraws; until then they're
+  // closed, unless call open() (a warning comes from inside them).
+  function collapsible(item, part, line) {
+    var det = el('details', 'rundet'), key = item.id + ':' + part, sum = el('summary', 'mainline');
+    sum.appendChild(line);
+    det.appendChild(sum);
+    det.title = 'Click for the details';
+    det.open = openRun[key] === true;
+    det.addEventListener('toggle', function () { openRun[key] = det.open; });
+    det.warn = function () { if (!(key in openRun)) det.open = true; };
+    return det;
+  }
+
+  // A details element inside a card's details: closed at first; red when a warning comes
+  // from inside it.
+  function inner(cls, summary, bad) {
+    var d = el('details', cls);
+    d.appendChild(el('summary', bad ? 'bad' : '', summary));
+    return d;
   }
 
   function factList() {
@@ -212,19 +227,15 @@
       + 'Save them or press Reload to end that.'));
     var args = req.args || {};
     var call = [req.name].concat(Object.keys(args).map(function (k) { return quote(k + '=' + args[k]); })).join(' ');
-    var det = el('details', 'rundet'), key = item.id + ':cmd';
-    det.appendChild(mainLine(textBlock('cmdline', call), 'summary'));
-    det.title = 'Click for the details';
-    det.addEventListener('toggle', function () { if (det.open) openRun[key] = true; else delete openRun[key]; });
-    det.open = !!openRun[key] || (view.steps || []).some(function (v) { return !v.path || v.cwd_ok === false; });
+    var det = collapsible(item, 'cmd', textBlock('cmdline', call));
     box.appendChild(det);
     box = det;
-    var facts = factList();
+    var facts = factList(), warned = flags.list.length;
     Object.keys(req.values || {}).forEach(function (k) {
       var v = vis(req.values[k]);
       flags.tokens += v[1];
       flags.bidi += v[2];
-      facts.add(k, req.values[k]);
+      facts.add(k, req.values[k], v[1] > 0);
     });
     if (!Object.keys(req.values || {}).length) facts.add('values', '(none)');
     box.appendChild(facts);
@@ -235,6 +246,7 @@
       sb.appendChild(runBody(item, s, (view.steps || [])[i] || {}, pending, flags, i));
       box.appendChild(sb);
     });
+    if (flags.list.length > warned) det.warn();
     return outer;
   }
 
@@ -242,11 +254,7 @@
   function runBody(item, req, view, pending, flags, step) {
     var run = el('div', 'run');
     var argv = req.argv || [];
-    // the details open with a click on the command line, and stay open across refreshes
-    var det = el('details', 'rundet'), key = item.id + ':' + (step === undefined ? '' : step);
-    det.appendChild(mainLine(textBlock('cmdline', argv.map(quote).join(' ')), 'summary'));
-    det.title = 'Click for the details';
-    det.addEventListener('toggle', function () { if (det.open) openRun[key] = true; else delete openRun[key]; });
+    var det = collapsible(item, step === undefined ? 'run' : 'step' + step, textBlock('cmdline', argv.map(quote).join(' ')));
     run.appendChild(det);
     var facts = factList();
     if (view.path) facts.add('program', view.real && view.real !== view.path ? [view.path, ARROW, view.real] : view.path);
@@ -256,10 +264,11 @@
     facts.add('timeout', (req.timeout || 300) + ' s');
     facts.add('environment', 'PATH (standard), HOME=/root, LANG=C.UTF-8; no shell, stdin empty');
     det.appendChild(facts);
-    det.open = !!openRun[key] || !view.path || view.cwd_ok === false;
+    if (!view.path || view.cwd_ok === false) det.warn();
 
-    var args = el('details', 'args');
-    args.appendChild(el('summary', '', 'Arguments one by one (' + argv.length + ')'));
+    // arguments with characters outside ASCII: the summary is red (the main line shows them too)
+    var odd = argv.some(function (a) { return vis(a)[1] > 0; });
+    var args = inner('args', 'Arguments one by one (' + argv.length + ')', odd);
     var ol = el('ol', 'arglist');
     var files = {};
     (view.files || []).forEach(function (f) { files[f.i] = f; });
@@ -270,13 +279,14 @@
       ol.appendChild(li);
     });
     args.appendChild(ol);
-    if (argv.some(function (a) { return /[\s'"\\]/.test(a); }) || view.files && view.files.length) args.open = true;
     det.appendChild(args);
 
     if (pending && view.script) {
+      var sv = vis(view.script);
       var sc = el('details', 'script');
       sc.open = true;
-      sc.appendChild(el('summary', '', 'The program is a script: ' + view.real + ' (' + plural(view.script.split('\n').length, 'line') + ')'));
+      sc.appendChild(el('summary', sv[1] ? 'bad' : '', 'The program is a script: ' + view.real + ' ('
+        + plural(view.script.split('\n').length, 'line') + ')'));
       sc.appendChild(textBlock('script-text', view.script, flags));
       run.appendChild(sc);
     } else if (!pending && view.real) {
@@ -292,19 +302,26 @@
 
   function putBody(item, req, view, pending, flags) {
     var put = el('div', 'run');
-    put.appendChild(el('div', 'label', 'Writes as root on the server'));
-    var line = el('pre', 'cmdline');
+    var old = view.old || {}, mode = String(view.mode_new || '');
+    put.appendChild(el('div', 'label', old.exists || old.link || old.dir ? 'Changes an existing file' : 'Writes a new file'));
+    var line = el('pre', 'cmdline' + (view.error ? ' bad' : ''));
     var m = mixed([req.src, '  (sandbox)' + ARROW, req.dst]);
     line.appendChild(m[0]);
     flags.tokens += m[1];
     flags.bidi += m[2];
-    put.appendChild(mainLine(line));
+    var det = collapsible(item, 'put', line);
+    put.appendChild(det);
 
-    var old = view.old || {}, mode = String(view.mode_new || ''), facts = factList();
+    // what the file itself has that needs a look (shown in red where it is)
     var special = mode.length === 4 && /^[1-7]/.test(mode);
-    facts.add('to', view.target && view.target !== req.dst ? [req.dst, ARROW, view.target] : req.dst);
+    var fileBad = !!(view.nonascii || view.long_lines || view.binary && !view.archive || view.too_big);
+    var archBad = !!(view.archive && (view.archive.error || view.archive.flagged || view.archive.note || membersBad(view.archive.members)));
+    var facts = factList();
+    // the path written to, when a link in a folder of dst leads elsewhere
+    if (view.target && view.target !== req.dst) facts.add('to', [req.dst, ARROW, view.target]);
     (view.creates || []).forEach(function (d) { facts.add('creates folder', d); });
-    facts.add('file', bytes(view.size) + ', ' + view.kind + (view.binary ? '' : ', ' + plural(view.nonascii, 'character') + ' outside ASCII'));
+    facts.add('file', bytes(view.size) + ', ' + view.kind + (view.binary ? '' : ', ' + plural(view.nonascii, 'character') + ' outside ASCII')
+      + (view.long_lines ? ', ' + plural(view.long_lines, 'line') + ' longer than 300 characters' : ''), fileBad || archBad);
     facts.add('sha256', view.sha256);
     if (old.link) facts.add('there now', 'a symlink to ' + old.link, true);
     else if (old.dir) facts.add('there now', 'a folder', true);
@@ -314,7 +331,7 @@
     facts.add('mode', mode + (old.exists && old.mode && old.mode !== mode ? '  (now ' + old.mode + ')' : ''), special);
     facts.add('owner', view.owner_new + (old.exists && old.owner && old.owner !== view.owner_new ? '  (now ' + old.owner + ')' : '')
       + (view.owner_ok === false ? ' - unknown on the server' : ''), view.owner_ok === false);
-    put.appendChild(facts);
+    det.appendChild(facts);
 
     if (view.error) { flags.list.push(view.error + ' This can\'t be written.'); flags.stop = true; }
     if (view.nonascii) flags.list.push('The file has ' + plural(view.nonascii, 'character') + ' outside plain ASCII'
@@ -326,38 +343,39 @@
         + ' (listed below). Customs doesn\'t check them.');
       var ul = el('ul', 'urls');
       view.plg_urls.forEach(function (u) { var li = el('li'); li.appendChild(vis(u)[0]); ul.appendChild(li); });
-      put.appendChild(el('div', 'label', 'Downloads when installed'));
-      put.appendChild(ul);
+      var urls = inner('urls-box', 'Downloads when installed (' + plural(view.plg_urls.length, 'file') + ')', true);
+      urls.appendChild(ul);
+      det.appendChild(urls);
     }
     if (view.archive) archiveFlags(view.archive, flags);
     if (view.too_big) flags.list.push('Too big to show (' + bytes(view.size) + '): check it some other way, or refuse.');
     if (special) flags.list.push('Mode ' + mode + ' sets setuid, setgid or sticky.');
     if (view.owner_ok === false) flags.list.push('The owner ' + view.owner_new + ' doesn\'t exist on the server.');
 
-    if (view.same) put.appendChild(el('p', 'muted', 'The content is the same as the file there now.'));
+    if (view.same) det.appendChild(el('p', 'muted', 'The content is the same as the file there now.'));
     else if (view.binary && str(view.kind).slice(-8) === ' archive') {
       // the archive is written as it is; what's in it, compared with the server
-      if (pending) put.appendChild(archiveBlock(view.archive));
-      else put.appendChild(lazy('What\'s in the archive', item, function (it) {
+      if (pending) det.appendChild(archiveBlock(view.archive));
+      else det.appendChild(lazy('What\'s in the archive', item, function (it) {
         return archiveBlock(((it.request || {}).view || {}).archive);
       }));
     } else if (!view.binary && !view.too_big) {
       // the server diffs against an existing text file, else shows the whole file
       var label = old.exists && old.text ? 'Changes against the file there now' : 'The whole file';
       if (pending) {
-        var d = el('details', 'content');
-        d.open = true;
-        if (view.diff) { d.appendChild(el('summary', '', label)); d.appendChild(diffBlock(view.diff)); }
+        var d;
+        if (view.diff) { d = inner('content', label, fileBad); d.appendChild(diffBlock(view.diff)); }
         else if (view.text !== null && view.text !== undefined) {
-          d.appendChild(el('summary', '', 'The whole file (' + plural(view.text.split('\n').length, 'line') + ')'));
+          d = inner('content', 'The whole file (' + plural(view.text.split('\n').length, 'line') + ')', fileBad);
           d.appendChild(textBlock('script-text', view.text));
-        } else d.appendChild(el('summary', '', '(no content to show)'));
-        put.appendChild(d);
-      } else put.appendChild(lazy(label, item, function (it) {
+        } else d = inner('content', '(no content to show)');
+        det.appendChild(d);
+      } else det.appendChild(lazy(label, item, function (it) {
         var v = (it.request || {}).view || {};
         return v.diff ? diffBlock(v.diff) : v.text !== null && v.text !== undefined ? textBlock('script-text', v.text) : null;
       }));
     }
+    if (fileBad || archBad || special || view.owner_ok === false || old.link || old.dir || view.plg_urls && view.plg_urls.length) det.warn();
     return put;
   }
 
@@ -369,33 +387,44 @@
     line.appendChild(m[0]);
     flags.tokens += m[1];
     flags.bidi += m[2];
-    get.appendChild(mainLine(line));
-
-    var facts = factList();
-    if (view.real && view.real !== req.src) facts.add('reads', [req.src, ARROW, view.real]);
-    facts.add('what', view.dir ? 'a folder, ' + plural(view.count, 'entry', 'entries') + ', ' + bytes(view.size)
-      : 'a file, ' + bytes(view.size));
-    facts.add('arrives as', 'Claude\'s own user, without setuid bits');
-    get.appendChild(facts);
+    var det = collapsible(item, 'get', line);
+    get.appendChild(det);
 
     var sens = view.sensitive || [];
+    var facts = factList();
+    if (view.real && view.real !== req.src) facts.add('reads', [req.src, ARROW, view.real]);
+    facts.add('what', (view.dir ? 'a folder, ' + plural(view.count, 'entry', 'entries') + ', ' + bytes(view.size)
+      : 'a file, ' + bytes(view.size)) + (sens.length ? ', ' + plural(sens.length, 'path') + ' that may hold secrets' : ''), sens.length > 0);
+    facts.add('arrives as', 'Claude\'s own user, without setuid bits');
+    det.appendChild(facts);
+
     if (sens.length) flags.list.push('This copies ' + plural(sens.length, 'path') + ' that may hold secrets or the server\'s '
       + 'configuration: ' + sens.slice(0, 5).join(', ') + (sens.length > 5 ? ', \u2026' : '') + '.');
     if (view.members) membersFlags(view.members, flags);
 
-    if (pending) get.appendChild(getContent(view));
-    else get.appendChild(lazy('What was copied', item, function (it) { return getContent((it.request || {}).view || {}); }));
+    if (pending) det.appendChild(getContent(view));
+    else det.appendChild(lazy('What was copied', item, function (it) { return getContent((it.request || {}).view || {}); }));
+    if (sens.length || membersBad(view.members)) det.warn();
     return get;
   }
 
   function getContent(view) {
     var box = el('div', 'content');
-    if (view.dir) box.appendChild(entriesBlock(view.entries || [], false));
-    box.appendChild(membersBlock(view.members || [], !view.dir));
+    if (view.dir) box.appendChild(entriesBlock(view.entries || [], view.sensitive || []));
+    box.appendChild(membersBlock(view.members || [], view.sensitive || []));
     return box;
   }
 
   // ---- archives and folders ----
+
+  // what makes a member worth a warning: characters outside ASCII, binary, too big to show
+  function memberBad(m) { return !!(m.nonascii || m.hidden || m.kind && m.kind !== 'text' && m.kind !== 'link'); }
+  function membersBad(members) { return (members || []).some(memberBad); }
+  // an entry ("unbox/customs.json") is one of the sensitive paths ("/boot/.../unbox/customs.json")
+  function sensitive(sens, name) {
+    var n = '/' + String(name).replace(/\/$/, '');
+    return sens.some(function (p) { return p === n || p.slice(-n.length) === n; });
+  }
 
   function membersFlags(members, flags) {
     var n = 0, b = 0, hidden = 0, bin = 0;
@@ -424,32 +453,35 @@
     if (a.error) { box.appendChild(el('p', 'muted', a.error)); return box; }
     box.appendChild(el('div', 'label', 'What\'s in the archive: ' + plural(a.count, 'entry', 'entries')
       + ', ' + bytes(a.size) + ' unpacked. It\'s written as it is; files are compared with the same path on the server.'));
-    box.appendChild(entriesBlock(a.entries || [], a.flagged > 0));
-    if (a.members) box.appendChild(membersBlock(a.members, a.members.length <= 3));
+    box.appendChild(entriesBlock(a.entries || [], []));
+    if (a.members) box.appendChild(membersBlock(a.members, []));
     return box;
   }
 
-  // The raw listing: type and mode, size, name, link target; entries with flags in red.
-  function entriesBlock(entries, open) {
-    var d = el('details', 'listing');
-    d.open = open;
-    d.appendChild(el('summary', '', 'Listing (' + plural(entries.length, 'entry', 'entries') + ')'));
-    var pre = el('pre', 'entries');
+  // The raw listing: type and mode, size, name, link target; entries with flags, or among
+  // the sensitive paths, in red (and then the summary too). Closed at first.
+  function entriesBlock(entries, sens) {
+    var bad = 0, pre = el('pre', 'entries');
     entries.forEach(function (e) {
-      var s = el('span', e.flags && e.flags.length ? 'e-bad' : '');
+      var why = (e.flags || []).concat(sensitive(sens, e.name) ? ['may hold secrets'] : []);
+      if (why.length) bad++;
+      var s = el('span', why.length ? 'e-bad' : '');
       s.appendChild(document.createTextNode(e.mode + ' ' + String(e.size).padStart(10) + '  '));
       s.appendChild(mixed(e.link !== null && e.link !== undefined
         ? [e.name, e.type === 'h' ? '  (hard link to)  ' : ARROW, e.link] : [e.name])[0]);
-      if (e.flags && e.flags.length) s.appendChild(document.createTextNode('   \u2190 ' + e.flags.join(', ')));
+      if (why.length) s.appendChild(document.createTextNode('   \u2190 ' + why.join(', ')));
       pre.appendChild(s);
       pre.appendChild(document.createTextNode('\n'));
     });
+    var d = inner('listing', 'Listing (' + plural(entries.length, 'entry', 'entries')
+      + (bad ? ', ' + bad + ' marked' : '') + ')', bad > 0);
     d.appendChild(pre);
     return d;
   }
 
-  // Every file: a diff against the server, its text, or its kind and hash.
-  function membersBlock(members, open) {
+  // Every file: a diff against the server, its text, or its kind and hash. Closed at first;
+  // the ones with something to look at (or sensitive) in red.
+  function membersBlock(members, sens) {
     var box = el('div', 'members');
     members.forEach(function (m) {
       var d = el('details', 'member');
@@ -458,14 +490,16 @@
         : m.server && m.old ? 'new on the server' : bytes(m.size);
       if (m.kind && m.kind !== 'text' && m.kind !== 'link') what += ' \u00b7 ' + m.kind + ', ' + bytes(m.size) + ', sha256 ' + m.sha256;
       if (m.doinst) what = 'runs as root when the package is installed';
-      var sum = el('summary', m.doinst ? 'm-doinst' : '');
+      if (memberBad(m)) what += m.nonascii ? ' · ' + plural(m.nonascii, 'character') + ' outside ASCII'
+        : m.hidden ? ' · too big to show' : '';
+      if (sensitive(sens, m.path)) what += ' · may hold secrets';
+      var sum = el('summary', m.doinst ? 'm-doinst' : memberBad(m) || sensitive(sens, m.path) ? 'bad' : '');
       sum.appendChild(mixed(m.kind === 'link' ? [m.path, ARROW, m.link] : [m.path])[0]);
       sum.appendChild(document.createTextNode('  \u00b7 ' + what));
       d.appendChild(sum);
       if (m.diff) d.appendChild(diffBlock(m.diff));
       else if (m.text !== null && m.text !== undefined) d.appendChild(textBlock('script-text', m.text));
       else if (m.hidden) d.appendChild(el('p', 'muted', 'Too big to show here (' + bytes(m.size) + ').'));
-      d.open = m.doinst || open && !m.same && (m.diff || m.text);
       box.appendChild(d);
     });
     return box;
