@@ -135,6 +135,7 @@
     var req = (src || item).request || {}, view = req.view || {};
     var flags = { tokens: 0, bidi: 0, list: [], stop: false };
     var c = el('article', 'card' + (pending ? ' card-pending' : ''));
+    c.dataset.id = item.id;
     var head = el('div', 'card-head');
     head.appendChild(el('span', 'badge', req.type || st.state));
     head.appendChild(el('span', 'card-id', item.id));
@@ -181,7 +182,7 @@
   }
 
   // The card's main line (a run's, a custom command's: the summary of its details).
-  function mainLine(line, flags, tag) {
+  function mainLine(line, tag) {
     var row = el(tag || 'div', 'mainline');
     row.appendChild(line);
     return row;
@@ -212,7 +213,7 @@
     var args = req.args || {};
     var call = [req.name].concat(Object.keys(args).map(function (k) { return quote(k + '=' + args[k]); })).join(' ');
     var det = el('details', 'rundet'), key = item.id + ':cmd';
-    det.appendChild(mainLine(textBlock('cmdline', call), flags, 'summary'));
+    det.appendChild(mainLine(textBlock('cmdline', call), 'summary'));
     det.title = 'Click for the details';
     det.addEventListener('toggle', function () { if (det.open) openRun[key] = true; else delete openRun[key]; });
     det.open = !!openRun[key] || (view.steps || []).some(function (v) { return !v.path || v.cwd_ok === false; });
@@ -243,7 +244,7 @@
     var argv = req.argv || [];
     // the details open with a click on the command line, and stay open across refreshes
     var det = el('details', 'rundet'), key = item.id + ':' + (step === undefined ? '' : step);
-    det.appendChild(mainLine(textBlock('cmdline', argv.map(quote).join(' ')), flags, 'summary'));
+    det.appendChild(mainLine(textBlock('cmdline', argv.map(quote).join(' ')), 'summary'));
     det.title = 'Click for the details';
     det.addEventListener('toggle', function () { if (det.open) openRun[key] = true; else delete openRun[key]; });
     run.appendChild(det);
@@ -297,7 +298,7 @@
     line.appendChild(m[0]);
     flags.tokens += m[1];
     flags.bidi += m[2];
-    put.appendChild(mainLine(line, flags));
+    put.appendChild(mainLine(line));
 
     var old = view.old || {}, mode = String(view.mode_new || ''), facts = factList();
     var special = mode.length === 4 && /^[1-7]/.test(mode);
@@ -368,7 +369,7 @@
     line.appendChild(m[0]);
     flags.tokens += m[1];
     flags.bidi += m[2];
-    get.appendChild(mainLine(line, flags));
+    get.appendChild(mainLine(line));
 
     var facts = factList();
     if (view.real && view.real !== req.src) facts.add('reads', [req.src, ARROW, view.real]);
@@ -710,6 +711,19 @@
       });
   }
 
+  // Loads the waiting declarations not loaded yet (one request each at a time); each one
+  // replaces its own "Loading" card when it arrives, nothing else is redrawn.
+  function loadPending(d) {
+    d.items.forEach(function (i) {
+      if (i.state.state !== 'pending' || fullOf(i) || loading[i.id + ':' + i.state.state]) return;
+      loadFull(i).then(function () {
+        var old = document.querySelector('#cu-pending > .card[data-id="' + i.id + '"]');
+        if (old) old.replaceWith(card(i, true));
+      }, function () {});
+    });
+  }
+
+  // Draws the window from the list; loads nothing.
   function render(d) {
     var pend = d.items.filter(function (i) { return i.state.state === 'pending'; });
     var done = d.items.filter(function (i) { return i.state.state !== 'pending'; }).reverse();
@@ -720,10 +734,7 @@
     document.getElementById('cu-cmds-held').hidden = !d.held;
     document.title = 'Unbox Customs - ' + NAME + ': ' + (pend.length ? pend.length + ' to declare' : 'nothing to declare');
 
-    pend.forEach(function (i) {
-      if (!fullOf(i)) loadFull(i).then(function () { lastSig = ''; render(d); }, function () {});
-    });
-    var sig = JSON.stringify(d.items.map(function (i) { return [i.id, i.state.state, i.state.answered, !!fullOf(i)]; })) + d.open;
+    var sig = JSON.stringify(d.items.map(function (i) { return [i.id, i.state.state, i.state.answered]; })) + d.open;
     if (sig === lastSig) return;
     lastSig = sig;
     // keep notes being typed
@@ -1057,6 +1068,7 @@
       .then(function (d) {
         if (!d.ok) { document.getElementById('cu-status').textContent = d.message; return; }
         render(d);
+        loadPending(d);
       })
       .catch(function (e) { document.getElementById('cu-status').textContent = 'No connection to the server (' + e.message + ')'; })
       .then(function () { busy = false; });
