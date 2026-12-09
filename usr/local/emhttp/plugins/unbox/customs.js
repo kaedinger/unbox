@@ -603,9 +603,11 @@
       : [(req.argv || []).map(quote).join(' ')])[0]);
     sum.appendChild(what);
     sum.appendChild(el('span', 'card-time', when(st.at)));
-    var rm = el('button', 'small', 'Remove');
+    var rm = el('button', 'small icon');
     rm.type = 'button';
-    rm.title = 'Removes it from this window; /var/log/unbox-customs.log keeps the record.';
+    rm.appendChild(trashIcon());
+    rm.setAttribute('aria-label', 'Remove');
+    rm.title = 'Remove: from this window; /var/log/unbox-customs.log keeps the record.';
     rm.addEventListener('click', function (e) {
       e.preventDefault();
       e.stopPropagation();
@@ -620,6 +622,31 @@
     d.addEventListener('toggle', fill);
     if (openIds[item.id]) { d.open = true; fill(); }
     return d;
+  }
+
+  // The state column of the decided list is as wide as its longest entry, so the rest lines up.
+  function fitStates() {
+    var D = document.getElementById('cu-done'), w = 0;
+    D.style.removeProperty('--state-w');
+    D.querySelectorAll('.hist-line > .card-state').forEach(function (s) { w = Math.max(w, s.offsetWidth); });
+    if (w) D.style.setProperty('--state-w', Math.ceil(w) + 'px');
+  }
+
+  // a small trash can (drawn, so it looks the same everywhere)
+  function trashIcon() {
+    var ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg'), p = document.createElementNS(ns, 'path');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('width', '14');
+    svg.setAttribute('height', '14');
+    svg.setAttribute('aria-hidden', 'true');
+    p.setAttribute('d', 'M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.8 6.5v5M9.2 6.5v5');
+    p.setAttribute('fill', 'none');
+    p.setAttribute('stroke', 'currentColor');
+    p.setAttribute('stroke-width', '1.3');
+    p.setAttribute('stroke-linecap', 'round');
+    p.setAttribute('stroke-linejoin', 'round');
+    svg.appendChild(p);
+    return svg;
   }
 
   function forget(what) {
@@ -676,6 +703,7 @@
     offers.forEach(function (o) { P.appendChild(o.node); });
     done.forEach(function (i) { D.appendChild(historyRow(i)); });
     document.getElementById('cu-history').hidden = !done.length;
+    fitStates();
     document.getElementById('cu-done-head').textContent = 'Decided (' + done.length + ')';
     document.querySelectorAll('textarea.note').forEach(function (t) { if (notes[t.dataset.id]) t.value = notes[t.dataset.id]; });
   }
@@ -1006,6 +1034,7 @@
   });
   try { setHelp(localStorage.getItem('unbox-customs-help') === '1'); } catch (e) { setHelp(false); }
   document.getElementById('cu-always').addEventListener('toggle', loadAlways);
+  document.getElementById('cu-history').addEventListener('toggle', function (e) { if (e.target === this) fitStates(); });
   loadCmds();
   loadAlways();
   refresh();
