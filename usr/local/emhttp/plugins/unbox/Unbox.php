@@ -211,13 +211,15 @@ $js = [
     <div class="ub-line ub-cu">
       <span class="ub-lbl" onclick="ubHelp(this)">Customs:</span>
       <span data-name="<?=$n?>" class="ub-cu-state <?= $cu['pending'] ? 'ub-cu-wait' : ($cu['open'] ? 'ub-cu-open' : '') ?>"><?=
-        $cu['open'] ? 'open' : 'closed' ?><?= $cu['pending'] ? ' · ' . $cu['pending'] . ' to declare' : '' ?></span>
-      <input type="button" class="ub-right ub-btn" value="Window" onclick="ubCustomsWin('<?=$n?>')">
-      <input type="button" class="ub-btn" value="<?= $cu['open'] ? 'Close' : 'Open' ?>"
+        $cu['pending'] ? $cu['pending'] . ' to declare' : ($cu['open'] ? 'open' : 'closed') ?></span>
+      <input type="button" class="ub-right ub-btn" value="<?= $cu['open'] ? 'Deny' : 'Allow' ?>"
         onclick="ubCustoms('<?=$n?>', '<?= $cu['open'] ? 'close' : 'open' ?>')">
       <div class="ub-help"><b>Open</b>: Claude can declare commands for this server with <code>customs</code>; each
         one waits in the Customs window until you approve or refuse it, and approved ones run as root here. Claude
         stays in bypass mode and gets no other way to the server. <b>Closed</b>: declarations are refused.</div>
+    </div>
+    <div class="ub-line">
+      <input type="button" class="ub-wide" value="Open customs" onclick="ubCustomsWin('<?=$n?>')">
     </div>
   <?php endif; ?>
 
@@ -941,7 +943,7 @@ $js = [
     $('.ub-cu-state').each(function () {
       var s = r.status[$(this).attr('data-name')];
       if (!s) return;
-      $(this).text((s.open ? 'open' : 'closed') + (s.pending ? ' · ' + s.pending + ' to declare' : ''))
+      $(this).text(s.pending ? s.pending + ' to declare' : s.open ? 'open' : 'closed')
         .toggleClass('ub-cu-wait', s.pending > 0).toggleClass('ub-cu-open', s.open && !s.pending);
     });
   }

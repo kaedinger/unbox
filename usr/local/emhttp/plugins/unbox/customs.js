@@ -313,7 +313,7 @@
       sc.appendChild(textBlock('script-text', view.script, flags));
       run.appendChild(sc);
     } else if (!pending && view.real) {
-      run.appendChild(lazy('view the program, if it was a script', item, function (it) {
+      run.appendChild(lazy('view program, if it was a script', item, function (it) {
         var v = (it.request || {}).view || {};
         if (step !== undefined) v = (v.steps || [])[step] || {};
         var s = v.script;
@@ -389,8 +389,8 @@
       };
       var choices = [], oldText = old.exists && old.text && !old.link && !old.dir;
       if (!view.binary && !view.too_big && !view.same) {
-        if (pending ? view.diff : oldText) choices.push({ label: 'view the changes', load: kept('diff', diffBlock), bad: fileBad });
-        choices.push({ label: 'view the new file' + (pending && view.text ? linesLabel(lineCount(view.text)) : ''),
+        if (pending ? view.diff : oldText) choices.push({ label: 'view changes', load: kept('diff', diffBlock), bad: fileBad });
+        choices.push({ label: 'view new file' + (pending && view.text ? linesLabel(lineCount(view.text)) : ''),
                        load: kept('text', function (t) { return textBlock('script-text', t); }), bad: fileBad });
       }
       if (old.exists && !old.link && !old.dir) choices = choices.concat(serverFile(view.target || req.dst, 'file', old.lines));
@@ -495,7 +495,7 @@
       pre.appendChild(s);
       pre.appendChild(document.createTextNode('\n'));
     });
-    return viewer([{ label: 'view the listing (' + plural(entries.length, 'entry', 'entries')
+    return viewer([{ label: 'view listing (' + plural(entries.length, 'entry', 'entries')
       + (bad ? ', ' + bad + ' marked' : '') + ')', load: function () { return pre; }, bad: bad > 0 }]);
   }
 
@@ -516,11 +516,11 @@
       line.appendChild(mixed(m.kind === 'link' ? [m.path, ARROW, m.link] : [m.path])[0]);
       line.appendChild(document.createTextNode('  \u00b7 ' + what));
       var choices = [];
-      if (m.diff) choices.push({ label: 'view the changes', load: function () { return diffBlock(m.diff); } });
+      if (m.diff) choices.push({ label: 'view changes', load: function () { return diffBlock(m.diff); } });
       if (m.text !== null && m.text !== undefined) {
         var n = lineCount(m.text);
-        choices.push({ label: 'view the file' + linesLabel(n), load: function () { return textBlock('script-text', m.text); } });
-        if (n > 100) choices.push({ label: 'view the last 100 lines', load: function () {
+        choices.push({ label: 'view file' + linesLabel(n), load: function () { return textBlock('script-text', m.text); } });
+        if (n > 100) choices.push({ label: 'view last 100 lines', load: function () {
           return textBlock('script-text', m.text.replace(/\n$/, '').split('\n').slice(-100).join('\n') + '\n');
         } });
       }
@@ -532,8 +532,6 @@
     return box;
   }
 
-  // A server path from a command's arguments: its content as it is now, on request; the
-  // same button hides it again.
   // A path on the server, as it is now (fetched on click): the whole file, its last 100
   // lines when it has more, or a folder's listing.
   function serverFile(path, what, lines) {
@@ -552,9 +550,9 @@
         return box;
       });
     }
-    var choices = [{ label: 'view the ' + what + ' as it is now' + linesLabel(lines), load: function () { return load(0); } }];
+    var choices = [{ label: 'view ' + what + ' on server' + linesLabel(lines), load: function () { return load(0); } }];
     if (what !== 'folder' && lines > 100)
-      choices.push({ label: 'view the last 100 lines', load: function () { return load(100); } });
+      choices.push({ label: 'view last 100 lines', load: function () { return load(100); } });
     return choices;
   }
 
