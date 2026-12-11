@@ -155,6 +155,7 @@ function unbox_sandboxes() {
         $started = strtotime($c['State']['StartedAt'] ?? '') ?: 0;
         $list[] = [
             'name'      => $name,
+            'id'        => $c['Id'] ?? '',
             'running'   => $running,
             'status'    => $c['State']['Status'] ?? '',
             'hostname'  => $c['Config']['Hostname'] ?? '',
@@ -908,7 +909,7 @@ function unbox_ha_retire($boxes) {
     @mkdir(UNBOX_HA_DONE, 0700, true);
     foreach ($boxes as $b) {
         if (!$b['running']) continue;
-        $id = unbox_inspect($b['name'])['Id'] ?? '';
+        $id = $b['id'];
         $m = UNBOX_HA_DONE . "/$id";
         if (!preg_match('/^[0-9a-f]{64}$/', $id) || is_file($m) || is_file("$m.running")) continue;
         touch("$m.running");

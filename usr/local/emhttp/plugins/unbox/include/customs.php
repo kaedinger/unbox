@@ -176,12 +176,12 @@ function customs_switch($name, $do) {
     return [false, 'Unknown action.'];
 }
 
-// Puts the helper, its README and the state into the sandbox's home, and the rules into
-// the managed CLAUDE.md where they aren't mounted (root-owned: Claude can read but not
-// change it).
-function customs_deliver($name, $state) {
+// Puts the state into the sandbox's home, with the helper and its README when Customs
+// opens or $helper says so, and the rules into the managed CLAUDE.md where they aren't
+// mounted (root-owned: Claude can read but not change it).
+function customs_deliver($name, $state, $helper = false) {
     $files = [".customs/state" => ["$state\n", 0644]];
-    if ($state === 'open') {
+    if ($state === 'open' || $helper) {
         $files['.customs/customs']   = [file_get_contents(__DIR__ . '/customs-helper.sh'), 0755];
         $files['.customs/README.md'] = [file_get_contents(__DIR__ . '/customs-README.md'), 0644];
         $files['.local/bin/customs'] = [file_get_contents(__DIR__ . '/customs-helper.sh'), 0755];
@@ -194,6 +194,21 @@ function customs_deliver($name, $state) {
         customs_put($name, ['CLAUDE.md' => [file_get_contents(__DIR__ . '/customs-CLAUDE.md'), 0644]], [],
                     '/etc/claude-code', '0:0');
     return $r;
+}
+
+// The helper in every running sandbox, also where Customs was never opened (the mounted
+// rules name `customs`), and after a plugin update: once per container and helper version.
+function customs_helpers($boxes) {
+    $v = md5(file_get_contents(__DIR__ . '/customs-helper.sh') . file_get_contents(__DIR__ . '/customs-README.md'));
+    foreach ($boxes as $b) {
+        if (!$b['running'] || $b['id'] === '') continue;
+        $m = customs_dir($b['name']) . '/helper';
+        if (@file_get_contents($m) === "{$b['id']} $v") continue;
+        if (customs_deliver($b['name'], customs_is_open($b['name']) ? 'open' : 'closed', true)[0]) {
+            @mkdir(dirname($m), 0700, true);
+            file_put_contents($m, "{$b['id']} $v");
+        }
+    }
 }
 
 // ---------- the watcher ----------
