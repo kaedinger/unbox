@@ -177,7 +177,8 @@ function customs_switch($name, $do) {
 }
 
 // Puts the helper, its README and the state into the sandbox's home, and the rules into
-// the managed CLAUDE.md (root-owned, in the container: Claude can read but not change it).
+// the managed CLAUDE.md where they aren't mounted (root-owned: Claude can read but not
+// change it).
 function customs_deliver($name, $state) {
     $files = [".customs/state" => ["$state\n", 0644]];
     if ($state === 'open') {
@@ -187,7 +188,9 @@ function customs_deliver($name, $state) {
         $files['.customs/COMMANDS.md'] = [customs_commands_md($name), 0644];
     }
     $r = customs_put($name, $files, ['.customs' => 0700, '.customs/in' => 0700, '.customs/out' => 0700]);
-    if ($r[0] && $state === 'open')
+    // A sandbox recreated since Unbox mounts the rules has them already (read-only);
+    // older ones get a copy until their next recreate.
+    if ($r[0] && $state === 'open' && !unbox_rules_mounted(unbox_inspect($name) ?: []))
         customs_put($name, ['CLAUDE.md' => [file_get_contents(__DIR__ . '/customs-CLAUDE.md'), 0644]], [],
                     '/etc/claude-code', '0:0');
     return $r;
@@ -210,6 +213,17 @@ function customs_start_watcher($name) {
 function customs_stop_watcher($name) {
     $pid = (int)@file_get_contents(customs_dir($name) . '/watch.pid');
     if (customs_watcher_alive($name)) posix_kill($pid, 15);
+}
+
+// Unbox's removal: every open Customs is closed (pending declarations refused, watchers
+// stopped, the sandboxes' helpers told it's closed).
+function customs_close_all() {
+    foreach (glob(CUSTOMS_RUN . '/*/open') ?: [] as $f) {
+        $name = basename(dirname($f));
+        customs_switch($name, 'close');
+        @unlink($f);
+        customs_stop_watcher($name);
+    }
 }
 
 // Restarts the watchers of open Customs that died (called when Unbox's page loads).

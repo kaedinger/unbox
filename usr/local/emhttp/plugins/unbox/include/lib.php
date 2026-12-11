@@ -14,6 +14,12 @@ const UNBOX_ICON_DIRS = ['/var/lib/docker/unraid/images',
                          '/usr/local/emhttp/state/plugins/dynamix.docker.manager/images'];
 const UNBOX_HA        = __DIR__ . '/host-access.sh';   // only switches old host access off, see there
 const UNBOX_HA_DONE   = '/tmp/unbox-ha-off';           // containers checked: host access off
+// The Customs rules, mounted read-only into every sandbox as its managed CLAUDE.md, from
+// <share>/.unbox/: outside every sandbox's folders, and kept (a sandbox doesn't start
+// while its mount source is missing), so not in RAM; the flash is root-only.
+const UNBOX_RULES_FILE = '.unbox/customs-CLAUDE.md';
+const UNBOX_RULES_IN   = '/etc/claude-code/CLAUDE.md';
+const UNBOX_RULES_GONE = "# Unbox removed\n\nUnbox was removed from this server, and Unbox Customs with it: `customs` gets no\nanswer any more. The rules about host access in your own CLAUDE.md apply again.\n";
 const UNBOX_REPO      = 'https://github.com/kaedinger/unbox';
 const UNBOX_PLG       = '/boot/config/plugins/unbox.plg';
 const CHANNEL_URLS    = [
@@ -223,6 +229,8 @@ function unbox_recreate($name) {
     if (!$c || !unbox_is_sandbox($c)) return [false, "$name is not a sandbox."];
     $tmpl = UNBOX_TEMPLATES . "/my-$name.xml";
     if (!is_file($tmpl)) return [false, "$name has no Docker template; update it on the Docker tab."];
+    unbox_rules_sync();
+    unbox_rules_templates([['name' => $name]]);
     [$cmd, $err] = unbox_docker_cmd($tmpl);
     if ($cmd === '') return [false, $err];
     $running = !empty($c['State']['Running']);
@@ -329,7 +337,7 @@ function unbox_shares() {
         $s = basename($f, '.cfg');
         $dir = "/mnt/user/$s";
         if (!is_dir($dir)) continue;
-        $entries = array_diff(scandir($dir) ?: [], ['.', '..']);
+        $entries = array_diff(scandir($dir) ?: [], ['.', '..', dirname(UNBOX_RULES_FILE)]);
         $shares[$s] = count($entries);
     }
     ksort($shares, SORT_NATURAL | SORT_FLAG_CASE);
@@ -432,6 +440,110 @@ function unbox_autostart_rename($old, $new) {
     file_put_contents(UNBOX_AUTOSTART, $lines ? implode("\n", $lines) . "\n" : '');
 }
 
+// ---------- Customs rules (managed CLAUDE.md) ----------
+
+// Where the rules are kept: <share>/.unbox/customs-CLAUDE.md; '' without a share.
+function unbox_rules_path() {
+    $share = unbox_cfg()['SHARE'] ?? '';
+    return $share !== '' && is_dir("/mnt/user/$share") ? "/mnt/user/$share/" . UNBOX_RULES_FILE : '';
+}
+
+// Every rules file in use: the current one, and those sandboxes still mount (made before
+// the share changed). Only Unbox's own files.
+function unbox_rules_files() {
+    $files = [unbox_rules_path()];
+    [$rc, $out] = unbox_sh('docker ps -aq --filter ' . escapeshellarg('label=' . UNBOX_LABEL . '=1'));
+    $ids = $rc === 0 ? array_filter(explode("\n", $out)) : [];
+    if ($ids) {
+        $fmt = '{{range .Mounts}}{{if eq .Destination "' . UNBOX_RULES_IN . '"}}{{println .Source}}{{end}}{{end}}';
+        [$rc, $out] = unbox_sh('docker inspect --format ' . escapeshellarg($fmt) . ' ' . implode(' ', array_map('escapeshellarg', $ids)));
+        if ($rc === 0) $files = array_merge($files, explode("\n", $out));
+    }
+    return array_values(array_unique(array_filter($files, fn($f) => str_ends_with($f, '/' . UNBOX_RULES_FILE))));
+}
+
+// Written in place: a single-file bind mount stays on the inode it was made with, so a
+// replaced file would go unseen.
+function unbox_rules_write($f, $text) {
+    if (@file_get_contents($f) === $text) return;
+    @mkdir(dirname($f), 0755, true);
+    $h = @fopen($f, 'c');
+    if (!$h) return;
+    ftruncate($h, 0); fwrite($h, $text); fclose($h);
+    chmod($f, 0644);
+}
+
+// The rules as this plugin version has them, in every rules file in use.
+function unbox_rules_sync() {
+    $text = (string)@file_get_contents(__DIR__ . '/customs-CLAUDE.md');
+    if ($text !== '') foreach (unbox_rules_files() as $f) unbox_rules_write($f, $text);
+}
+
+// A template's Path entries for the managed CLAUDE.md (DOMXPath); $ours: only Unbox's.
+function unbox_rules_nodes($x, $ours = true) {
+    return iterator_to_array($x->query('/Container/Config[@Type="Path"][@Target="' . UNBOX_RULES_IN . '"]'
+                                       . ($ours ? '[@Name="Customs rules"]' : '')));
+}
+
+// A template with the rules' Path entry on the current rules file, added or moved if
+// needed (DOMDocument). Never on a missing file (the sandbox wouldn't start), and not
+// where the user mounts a CLAUDE.md of their own there.
+function unbox_rules_entry($d) {
+    $src = unbox_rules_path();
+    if ($src === '' || !is_file($src)) return false;
+    $n = unbox_rules_nodes(new DOMXPath($d), false)[0] ?? null;
+    if ($n && $n->getAttribute('Name') !== 'Customs rules') return false;
+    if ($n && $n->textContent === $src && $n->getAttribute('Default') === $src) return false;
+    if (!$n) {   // on a line of its own, like the other entries
+        $root = $d->documentElement;
+        $last = $root->lastChild;
+        if ($last instanceof DOMText && trim($last->data) === '') $last->data = rtrim($last->data, ' ') . '  ';
+        else $root->appendChild($d->createTextNode("\n  "));
+        $n = $root->appendChild($d->createElement('Config'));
+        $root->appendChild($d->createTextNode("\n"));
+    }
+    foreach (['Name' => 'Customs rules', 'Target' => UNBOX_RULES_IN, 'Default' => $src, 'Mode' => 'ro',
+              'Description' => 'Unbox Customs rules for Claude (its managed CLAUDE.md), read-only. Kept current by Unbox.',
+              'Type' => 'Path', 'Display' => 'advanced', 'Required' => 'false', 'Mask' => 'false'] as $k => $v)
+        $n->setAttribute($k, $v);
+    $n->textContent = $src;
+    return true;
+}
+
+// Every sandbox's template gets the entry, so the mount also comes with an update on the
+// Docker tab (the running container is unchanged until then).
+function unbox_rules_templates($boxes) {
+    foreach ($boxes as $b) {
+        $t = UNBOX_TEMPLATES . "/my-{$b['name']}.xml";
+        $d = new DOMDocument();
+        if (is_file($t) && @$d->load($t) && unbox_rules_entry($d)) file_put_contents($t, $d->saveXML());
+    }
+}
+
+// Unbox's removal: the rules files say that Customs is gone (sandboxes mount them until
+// they're recreated and only start while they exist), and the templates lose the entry,
+// so a sandbox's next recreate drops the mount.
+function unbox_rules_remove() {
+    foreach (unbox_rules_files() as $f) if (is_file($f)) unbox_rules_write($f, UNBOX_RULES_GONE);
+    foreach (glob(UNBOX_TEMPLATES . '/my-*.xml') ?: [] as $t) {
+        $d = new DOMDocument();
+        if (!@$d->load($t)) continue;
+        $nodes = unbox_rules_nodes(new DOMXPath($d));
+        foreach ($nodes as $n) {   // with the indent before it
+            $p = $n->previousSibling;
+            if ($p instanceof DOMText && trim($p->data) === '') $p->parentNode->removeChild($p);
+            $n->parentNode->removeChild($n);
+        }
+        if ($nodes) file_put_contents($t, $d->saveXML());
+    }
+}
+
+// Whether the container has the rules mounted.
+function unbox_rules_mounted($c) {
+    foreach ($c['Mounts'] ?? [] as $m) if (($m['Destination'] ?? '') === UNBOX_RULES_IN) return true;
+    return false;
+}
+
 // ---------- create / remove ----------
 
 function unbox_template_xml($name, $image, $dir, $allow, $memory, $cpus, $cont = true) {
@@ -439,7 +551,7 @@ function unbox_template_xml($name, $image, $dir, $allow, $memory, $cpus, $cont =
     $path = fn($label, $target, $desc, $req) =>
         "  <Config Name=\"$label\" Target=\"$target\" Default=\"{$e("$dir/" . strtolower($label))}\" Mode=\"rw\" Description=\"{$e($desc)}\" Type=\"Path\" Display=\"always\" Required=\"$req\" Mask=\"false\">{$e("$dir/" . strtolower($label))}</Config>\n";
     $extra = "--cap-add=NET_ADMIN --hostname=$name --memory=$memory --cpus=$cpus --pids-limit 4096";
-    return "<?xml version=\"1.0\"?>\n<Container version=\"2\">\n"
+    $xml = "<?xml version=\"1.0\"?>\n<Container version=\"2\">\n"
         . "  <Name>{$e($name)}</Name>\n"
         . "  <Repository>{$e($image)}</Repository>\n"
         . "  <Registry/>\n  <Network>bridge</Network>\n  <MyIP/>\n  <Shell>bash</Shell>\n  <Privileged>false</Privileged>\n"
@@ -458,6 +570,10 @@ function unbox_template_xml($name, $image, $dir, $allow, $memory, $cpus, $cont =
         . "  <Config Name=\"PUID\" Target=\"PUID\" Default=\"99\" Mode=\"\" Description=\"\" Type=\"Variable\" Display=\"advanced\" Required=\"true\" Mask=\"false\">99</Config>\n"
         . "  <Config Name=\"PGID\" Target=\"PGID\" Default=\"100\" Mode=\"\" Description=\"\" Type=\"Variable\" Display=\"advanced\" Required=\"true\" Mask=\"false\">100</Config>\n"
         . "</Container>\n";
+    $d = new DOMDocument();
+    $d->loadXML($xml);
+    unbox_rules_entry($d);
+    return $d->saveXML();
 }
 
 // The image new sandboxes come from: downloaded or not, and its version label.
@@ -507,6 +623,7 @@ function unbox_create($name, $allow, $memory, $cpus, $cont = true) {
     }
     foreach (UNBOX_ICON_DIRS as $d) { @mkdir($d, 0755, true); @copy(UNBOX_ICON, "$d/$name-icon.png"); }
     @mkdir(UNBOX_TEMPLATES, 0755, true);
+    unbox_rules_sync();
     file_put_contents($tmpl, unbox_template_xml($name, $cfg['IMAGE'], $dir, trim($allow), $memory, $cpus, $cont));
 
     // the template must make a valid command before the dialog runs it
@@ -619,6 +736,7 @@ function unbox_patch_template($xml, $name, $dir, $allow, $memory, $cpus, $cont) 
                 $n->textContent = "$dir/$sub";
                 $n->setAttribute('Default', "$dir/$sub");
             }
+    unbox_rules_entry($d);
     return $d->saveXML();
 }
 
@@ -643,6 +761,7 @@ function unbox_edit($old, $new, $allow, $memory, $cpus, $cont) {
     $memory = strtolower($memory);
     $kind = unbox_edit_kind($c, $new, $allow, $memory, $cpus, $cont);
     if ($kind === 'none') return [true, 'Nothing changed.'];
+    unbox_rules_sync();   // the template gets the rules entry only while the file exists
     $tmpl = UNBOX_TEMPLATES . "/my-$old.xml";
     $oldxml = is_file($tmpl) ? file_get_contents($tmpl) : null;
 

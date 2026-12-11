@@ -16,6 +16,8 @@ $shares = unbox_shares();
 $pools  = unbox_pools();
 $boxes  = unbox_sandboxes();
 unbox_ha_retire($boxes);   // host access an older Unbox switched on goes off, once
+unbox_rules_sync();        // the Customs rules the sandboxes mount (also done on install)
+unbox_rules_templates($boxes);   // ... and their templates mount them, also for a Docker tab update
 $outdated = array_column(array_filter($boxes, fn($b) => $b['update']), 'name');
 $hi     = unbox_host_info();
 // Shares to switch to: empty or holding only sandboxes (share => number of sandboxes).
