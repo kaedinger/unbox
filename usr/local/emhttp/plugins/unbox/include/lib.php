@@ -1,5 +1,5 @@
 <?php
-/* Unbox - shared helpers: config, sandbox discovery, create/remove, host access.
+/* Unbox - shared helpers: config, sandbox discovery, create/remove.
  * Sandboxes are containers from the unbox-sandbox image, recognised by its label;
  * everything about an existing sandbox is read from the container itself.
  */
@@ -12,7 +12,8 @@ const UNBOX_AUTOSTART = '/var/lib/docker/unraid-autostart';
 const UNBOX_ICON      = '/usr/local/emhttp/plugins/unbox/images/sandbox.png';
 const UNBOX_ICON_DIRS = ['/var/lib/docker/unraid/images',
                          '/usr/local/emhttp/state/plugins/dynamix.docker.manager/images'];
-const UNBOX_HA        = __DIR__ . '/host-access.sh';   // the plugin's own copy, see there
+const UNBOX_HA        = __DIR__ . '/host-access.sh';   // only switches old host access off, see there
+const UNBOX_HA_DONE   = '/tmp/unbox-ha-off';           // containers checked: host access off
 const UNBOX_REPO      = 'https://github.com/kaedinger/unbox';
 const UNBOX_PLG       = '/boot/config/plugins/unbox.plg';
 const CHANNEL_URLS    = [
@@ -103,7 +104,7 @@ function unbox_env($c, $key) {
     return '';
 }
 
-const UNBOX_CONT_DESC = 'yes: after a restart (container restart, image update, reboot) Claude continues the last conversation. no: it starts a new one each time. Switching host access always continues.';
+const UNBOX_CONT_DESC = 'yes: after a restart (container restart, image update, reboot) Claude continues the last conversation. no: it starts a new one each time.';
 
 // SANDBOX_CONTINUE: Claude continues the last conversation after restarts. Unset (older
 // containers) means the image default, yes; the same values count as "no" as in start.sh.
@@ -249,8 +250,9 @@ function unbox_recreate($name) {
     return [true, $running ? "$name runs the new image." : "$name has the new image (stopped, as before)."];
 }
 
-// The sandbox's host-access key: created (~/.ssh/id_ed25519.pub) and added to root's
-// authorized keys (same key material, whatever the comment or options).
+// The SSH key an older Unbox made for host access: created (~/.ssh/id_ed25519.pub) and
+// still in root's authorized keys (same key material, whatever the comment or options),
+// so the page can say which line can go.
 function unbox_key_state($home) {
     // The home is the sandbox's: only a plain small file is read (no FIFO, no link out).
     $f = "$home/.ssh/id_ed25519.pub";
@@ -777,28 +779,24 @@ function unbox_start_stop($name, $start) {
 
 // ---------- host access ----------
 
-// Runs the plugin's own host-access.sh, as root on the host: the code comes with the
-// plugin package, never from an image.
-function unbox_host_access($name, $action) {
-    if (!in_array($action, ['on', 'off', 'status', 'key'], true)) return [false, 'Unknown action.'];
-    $c = unbox_inspect($name);
-    if (!$c || !unbox_is_sandbox($c)) return [false, "$name is not a sandbox."];
-    if (empty($c['State']['Running'])) return [false, "$name is not running."];
-    if ($action === 'on' && !unbox_key_state(unbox_mount($c, '/home/claude'))['present'])
-        return [false, "Add $name's SSH key to root's authorized keys first."];
-    [$rc, $out] = unbox_sh('bash ' . escapeshellarg(UNBOX_HA) . ' ' . escapeshellarg($name) . ' ' . $action);
-    return [$rc === 0, $out];
-}
-
-// New key: the old one is deleted (from the host side), then host-access.sh makes one.
-function unbox_rekey($name) {
-    $c = unbox_inspect($name);
-    if (!$c || !unbox_is_sandbox($c)) return [false, "$name is not a sandbox."];
-    $home = unbox_mount($c, '/home/claude');
-    if ($home === '' || is_link("$home/.ssh")) return [false, "Can't find $name's .ssh folder."];
-    @unlink("$home/.ssh/id_ed25519");
-    @unlink("$home/.ssh/id_ed25519.pub");
-    return unbox_host_access($name, 'key');
+// Host access is replaced by Customs. A sandbox that still has it on (switched on with
+// an older Unbox) is switched off once: its firewall rule closed, the prompts' managed
+// settings removed, Claude restarted in bypass mode. Nothing can switch it on again, so
+// a container checked once stays done (by ID; a recreated one starts clean anyway).
+// Checked and switched in the background (host-access.sh off does nothing when it is
+// off already); <id> marks a container done, <id>.log keeps what the script said.
+function unbox_ha_retire($boxes) {
+    @mkdir(UNBOX_HA_DONE, 0700, true);
+    foreach ($boxes as $b) {
+        if (!$b['running']) continue;
+        $id = unbox_inspect($b['name'])['Id'] ?? '';
+        $m = UNBOX_HA_DONE . "/$id";
+        if (!preg_match('/^[0-9a-f]{64}$/', $id) || is_file($m) || is_file("$m.running")) continue;
+        touch("$m.running");
+        exec('nohup bash -c ' . escapeshellarg('bash "$1" "$2" off > "$3.log" 2>&1 && touch "$3"; rm -f "$3.running"')
+             . ' _ ' . escapeshellarg(UNBOX_HA) . ' ' . escapeshellarg($b['name']) . ' ' . escapeshellarg($m)
+             . ' > /dev/null 2>&1 &');
+    }
 }
 
 // ---------- first start (install Claude) ----------

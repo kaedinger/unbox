@@ -45,10 +45,6 @@ case 'convs_line':
     $res = [true, ''];
     break;
 
-case 'rekey':
-    $res = unbox_rekey($name);
-    break;
-
 case 'terminal':
     $res = unbox_terminal($name);
     break;
@@ -103,10 +99,6 @@ case 'convs':
 
 case 'switch':
     $res = unbox_switch_conv($name, $_POST['id'] ?? '');
-    break;
-
-case 'ha':
-    $res = unbox_host_access($name, $_POST['ha'] ?? '');
     break;
 
 case 'customs':

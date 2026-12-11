@@ -1,37 +1,25 @@
 #!/bin/bash
-# Optional host access for one sandbox: lets its Claude SSH into this host as root.
-# Unbox's copy of the image's /usr/local/lib/claude-sandbox/host-access.sh
-# (kaedinger/unbox-sandbox, build/host-access.sh): the code that runs as root on the
-# host comes with the plugin package, never from an image. Run by Unbox as root:
-#   bash /usr/local/emhttp/plugins/unbox/include/host-access.sh <container> <action>
-# Differences from the image's copy: works with older images too (managed settings
-# without a base, the autostart loop before SANDBOX_CONTINUE).
-# Actions:
-#   key              create Claude's key, print the line for the Unraid UI
-#   on|off|status    switch host access for this sandbox only
-# HOST and PORT (the host's IP and sshd port) are detected; override via env.
+# Switches off the host access an older Unbox could switch on (SSH from the sandbox
+# into this host as root); Customs replaced it. Nothing switches it on any more.
+# Run by Unbox as root, once per container (unbox_ha_retire in lib.php):
+#   bash /usr/local/emhttp/plugins/unbox/include/host-access.sh <container> off|status
+# Works with older images too (managed settings without a base, the autostart loop
+# before SANDBOX_CONTINUE). HOST and PORT (the host's IP and sshd port) are detected;
+# override via env.
 #
-# The switch is the container's firewall: "on" inserts an ACCEPT for the host's sshd
-# into the container's OUTPUT chain. A container restart re-applies the base rules,
-# so host access falls back to off. Claude's key is entered once by hand in the
-# Unraid UI (Users > root > SSH authorized keys); this script never edits
-# authorized_keys.
-#
-# While host access is on, Claude runs with prompts: "on" adds settings that disable
-# bypass and auto mode to the managed settings and make them the only source of
-# permission rules, hooks and MCP servers (whatever Claude wrote into user or project
-# settings in bypass mode doesn't apply), restarts Claude (see restart_claude; the
-# container keeps running and the conversation continues) and only then opens the
-# firewall. "off" closes the firewall, removes them again and restarts Claude the
-# same way, back in bypass mode. SANDBOX_HOST_ACCESS_SETTINGS=all (the container's
-# variable, set by root, not by Claude) keeps the user and project settings in effect.
+# Host access was an ACCEPT for the host's sshd in the container's OUTPUT chain (a
+# container restart re-applies the base rules without it) plus managed settings that
+# forced permission prompts. "off" closes the firewall, resets the managed settings to
+# the image's own and restarts Claude (see restart_claude; the container keeps running
+# and the conversation continues), back in bypass mode. root's authorized_keys is never
+# touched; the Unbox page tells the user which line can go.
 #
 # Nothing here executes binaries from the sandbox container itself (Claude could
 # have planted them). iptables runs in a fresh container from the same image that
 # joins the sandbox's network namespace; files go in via docker cp or a fresh,
 # capability-less container (so symlinks in the home can't point at host files).
 set -euo pipefail
-usage() { echo "usage: host-access.sh <container> key|on|off|status" >&2; exit 2; }
+usage() { echo "usage: host-access.sh <container> off|status" >&2; exit 2; }
 [ $# -ge 1 ] || usage
 NAME=$1 ACTION=${2:-status}
 [ "$(id -u)" = 0 ] || { echo "run as root on the host" >&2; exit 1; }
@@ -51,11 +39,6 @@ MARK="$NAME-host-access"
 RULE=(-d "$HOST" -p tcp --dport "$PORT" -m comment --comment "$MARK" -j ACCEPT)
 MANAGED=/etc/claude-code/managed-settings.json
 BASE=/usr/local/share/claude-sandbox/managed-settings.json
-PROMPTS='"permissions":{"disableBypassPermissionsMode":"disable","disableAutoMode":"disable","defaultMode":"default"}'
-ONLY='"allowManagedPermissionRulesOnly":true,"allowManagedHooksOnly":true,"allowManagedMcpServersOnly":true,"allowedMcpServers":[]'
-SETTINGS=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$NAME" |
-  sed -n 's/^SANDBOX_HOST_ACCESS_SETTINGS=//p')
-if [ "$SETTINGS" = all ]; then PROMPTS_ON="{$PROMPTS}"; else PROMPTS_ON="{$PROMPTS,$ONLY}"; fi
 
 img=$(docker inspect -f '{{.Image}}' "$NAME")
 ipt() {
@@ -140,37 +123,8 @@ finish_switch() { in_home 'rm -f ~/.switching ~/.resume'; }
 rule_on() { ipt -C OUTPUT "${RULE[@]}" 2>/dev/null; }
 managed_has() { docker cp "$NAME:$MANAGED" - 2>/dev/null | tar -xO 2>/dev/null | grep -q "$1"; }
 prompts_on() { managed_has disableBypassPermissionsMode; }
-managed_only() { managed_has allowManagedPermissionRulesOnly; }
-# The managed settings match SANDBOX_HOST_ACCESS_SETTINGS.
-settings_ok() { if [ "$SETTINGS" = all ]; then ! managed_only; else managed_only; fi; }
 
 case $ACTION in
-key)
-  in_home '[ -f ~/.ssh/id_ed25519 ] ||
-    { mkdir -p -m 700 ~/.ssh && ssh-keygen -q -t ed25519 -N "" -C "$1" -f ~/.ssh/id_ed25519; }' _ "$NAME"
-  echo "Add this line in the Unraid UI (Users > root > SSH authorized keys):"
-  echo "from=\"172.16.0.0/12\",no-agent-forwarding,no-X11-forwarding $(in_home 'cut -d" " -f1,2 ~/.ssh/id_ed25519.pub') $NAME"
-  ;;
-on)
-  # Pin the host key and add a "host" alias, so Claude just runs "ssh host".
-  # ssh refuses a key or config others can access; Unspin promotions and Unraid's
-  # New Permissions make them 666.
-  in_home 'mkdir -p -m 700 ~/.ssh && chmod 700 ~/.ssh
-    touch ~/.ssh/config ~/.ssh/known_hosts
-    chmod 600 ~/.ssh/config ~/.ssh/known_hosts ~/.ssh/id_ed25519 2>/dev/null || true
-    grep -qxF "$1" ~/.ssh/known_hosts 2>/dev/null || echo "$1" >> ~/.ssh/known_hosts
-    grep -q "^Host host$" ~/.ssh/config 2>/dev/null ||
-      printf "Host host\n  HostName %s\n  Port %s\n  User root\n" "$2" "$3" >> ~/.ssh/config' \
-    _ "[$HOST]:$PORT $(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)" "$HOST" "$PORT"
-  if rule_on && prompts_on && settings_ok; then echo "host access is already ON"; exit 0; fi
-  ipt -C OUTPUT -d 10.0.0.0/8 -j REJECT 2>/dev/null ||
-    { echo "base firewall not in place; host access stays off" >&2; exit 1; }
-  # Prompts on before the port opens; no process from the bypass session survives.
-  set_managed "$PROMPTS_ON"
-  restart_claude || { echo "host access stays off" >&2; exit 1; }
-  rule_on || ipt -I OUTPUT 1 "${RULE[@]}"
-  echo "host access ON (ssh host from the sandbox). Claude continues in manual mode in a few seconds."
-  ;;
 off)
   if ! rule_on && ! prompts_on; then echo "host access is already OFF"; exit 0; fi
   while rule_on; do ipt -D OUTPUT "${RULE[@]}"; done
@@ -181,7 +135,6 @@ off)
 status)
   echo "host access: $(rule_on && echo ON || echo OFF)"
   echo "prompts:     $(prompts_on && echo enforced || echo not enforced)"
-  echo "settings:    $(managed_only && echo "managed only" || echo "user and project too")"
   ;;
 *) usage ;;
 esac

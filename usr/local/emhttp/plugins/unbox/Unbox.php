@@ -15,6 +15,7 @@ $ready  = $share !== '' && is_dir("/mnt/user/$share");
 $shares = unbox_shares();
 $pools  = unbox_pools();
 $boxes  = unbox_sandboxes();
+unbox_ha_retire($boxes);   // host access an older Unbox switched on goes off, once
 $outdated = array_column(array_filter($boxes, fn($b) => $b['update']), 'name');
 $hi     = unbox_host_info();
 // Shares to switch to: empty or holding only sandboxes (share => number of sandboxes).
@@ -72,9 +73,8 @@ $js = [
 #unbox .ub-gap { margin-top: 16px; }
 #unbox .ub-gap2 { margin-top: 32px; }
 #unbox .ub-lbl { cursor: help; user-select: none; }
-#unbox .ub-ha-on { color: #e22828; font-weight: bold; }
 #unbox .ub-state { font-weight: bold; }
-#unbox .ub-big, #unbox .ub-state, #unbox .ub-ha > span, #unbox .ub-cu > span { font-size: large; }
+#unbox .ub-big, #unbox .ub-state, #unbox .ub-cu > span { font-size: large; }
 #unbox .ub-cu-open { color: #2f855a; font-weight: bold; }
 #unbox .ub-cu-wait { color: #e22828; font-weight: bold; }
 #unbox .ub-name { font-size: large; text-transform: uppercase; }
@@ -169,7 +169,7 @@ $js = [
 <dl>
 <?php foreach ($boxes as $b): $n = $h($b['name']); $key = $b['key']; ?>
   <dt><b class="ub-name"><?=$n?></b></dt>
-  <dd class="ub-box" data-name="<?=$n?>" data-key="<?= $key['present'] ? 1 : 0 ?>">
+  <dd class="ub-box" data-name="<?=$n?>">
 
   <?php if (!$b['installed']): ?>
     <div class="ub-line">
@@ -192,21 +192,17 @@ $js = [
       <div class="ub-help">Stop ends the whole container, Claude included.</div>
     </div>
 
-  <?php if ($b['running'] && !$key['present']): ?>
+  <?php if ($key['present']): ?>
     <div class="ub-line">
-      <input type="button" class="ub-wide" value="Create SSH key…" onclick="ubKey('<?=$n?>', false)"
-        title="Needed for host access: Unraid has to trust this sandbox's own key.">
+      <span class="ub-lbl ub-warn" onclick="ubHelp(this)">Root still trusts this sandbox's SSH key</span>
+      <input type="button" class="ub-right ub-btn" value="Users › root" onclick="window.open('/Users/UserEdit?name=root', '_blank')">
+      <div class="ub-help">Host access is replaced by Customs and the key isn't needed any more. Delete its line
+        <?= $key['label'] !== '' ? '(ending in <b>' . $h($key['label']) . '</b>) ' : '' ?>from <b>SSH authorized
+        keys</b> in Users › root.</div>
     </div>
   <?php endif; ?>
 
   <?php if ($b['running']): ?>
-    <div class="ub-line ub-ha">
-      <span class="ub-lbl" onclick="ubHelp(this)">Host access:</span>
-      <span class="ub-ha-state">checking…</span>
-      <div class="ub-help"><b>Off</b> (default): Mode: Bypass permissions; the firewall blocks the LAN and this
-        server. <b>On</b>: Claude can run <code>ssh host</code> and is root on this server. Mode: Manual. Switching
-        restarts Claude; the conversation continues.</div>
-    </div>
     <?php $cu = customs_status($b['name']); ?>
     <div class="ub-line ub-cu">
       <span class="ub-lbl" onclick="ubHelp(this)">Customs:</span>
@@ -288,12 +284,6 @@ $js = [
           <b>workspace</b>: the projects Claude works on (<code>/workspace</code>).<br>
           <b>backup</b>: the daily archives (<code>/backup</code>).</div>
       </div>
-      <?php if ($b['running'] && $key['present']): ?>
-      <div class="ub-line ub-gap">
-        <input type="button" class="ub-wide" value="Recreate SSH key…" onclick="ubKey('<?=$n?>', true)"
-          title="Replaces the sandbox's SSH key, e.g. if it got out. Host access works again once the new line is in root's SSH keys.">
-      </div>
-      <?php endif; ?>
       <div class="ub-line ub-gap">
         <input type="button" class="ub-wide" value="Remove <?=$n?>…" onclick="ubRemove('<?=$n?>', '<?= $h($rmdir ? unbox_rel($rmdir) : '') ?>', <?= $h(json_encode($key['present'] ? $key['label'] : null)) ?>)">
       </div>
@@ -347,7 +337,7 @@ $js = [
     <div class="ub-line"><label><input type="checkbox" id="ub-cont" checked> continue after a restart</label></div>
     <div class="ub-help">On: after a restart (Start/Stop, image update, reboot, crash) Claude continues the last
       conversation. Off: a new conversation each time; old ones stay in the history. Running processes end either
-      way. If continuing fails, a new one starts. Switching host access always continues.</div>
+      way. If continuing fails, a new one starts.</div>
   </dd>
 
   <dt>&nbsp;</dt>
@@ -649,7 +639,7 @@ $js = [
       else if (kind === 'live') hint('save', 'Memory and CPUs change right away; nothing restarts.');
       else if (kind === 'recreate')
         hint('save', box.running
-          ? 'The container is recreated with the same folders: Claude restarts ' + restartsIn() + ', everything running in the sandbox ends, and host access goes back to off.'
+          ? 'The container is recreated with the same folders: Claude restarts ' + restartsIn() + ' and everything running in the sandbox ends.'
           : 'The container is recreated with the same folders' + (newName ? ', its folder becomes ' + box.share + '/' + name + ', and it is started.' : '.'),
           box.running ? 'warn' : '');
       else hint('save', '');
@@ -689,8 +679,8 @@ $js = [
     swal({ title: 'Update ' + (n === 1 ? names : n + ' sandboxes') + '?', type: 'warning', html: true, showCancelButton: true,
            confirmButtonText: 'Update', closeOnConfirm: true,
            text: '<div class="ub-swal ub-center">' + (n === 1 ? 'It is' : names + ' are') + ' recreated with the new image and the'
-               + ' same folders: Claude restarts (and continues its conversation where that\'s set), everything running in'
-               + ' the sandbox ends, and host access goes back to off.</div>' },
+               + ' same folders: Claude restarts (and continues its conversation where that\'s set) and everything'
+               + ' running in the sandbox ends.</div>' },
       function (yes) {
         if (yes) setTimeout(function () { openDocker('unbox_update', 'Update sandboxes', 'unbox', 'ubUpdateDone'); }, 300);
       });
@@ -739,7 +729,7 @@ $js = [
            confirmButtonText: 'Recreate', closeOnConfirm: false,
            text: '<div class="ub-swal ub-center">Claude restarts ' + restartsIn()
                + ($('#ub-cont').prop('checked') ? '' : ' (the old one stays in its history)')
-               + ', everything running in the sandbox ends, and host access goes back to off.'
+               + ' and everything running in the sandbox ends.'
                + ' The folders stay as they are.</div>' },
       function (yes) { if (yes) go(); });
   };
@@ -859,43 +849,6 @@ $js = [
     });
   };
 
-  function copy(text) {
-    var ta = $('#ub-keyline')[0];
-    if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(text); return true; }
-    ta.focus(); ta.select();
-    try { return document.execCommand('copy'); } catch (e) { return false; }
-  }
-
-  function showKey(name, out) {
-    var line = (out.split('\n').filter(function (l) { return /^from=/.test(l); })[0] || '').trim();
-    if (!line) { say('No key', out, false); return; }
-    var html = '<div class="ub-swal">'
-      + '<p>Host access lets Claude in <b>' + esc(name) + '</b> log in to this server as root over SSH, only while you'
-      + ' switch it on. For that, Unraid has to trust the sandbox\'s key once:</p>'
-      + '<ol><li>Open <b>Users › root</b> (button below, opens in a new tab).</li>'
-      + '<li>Add this line to <b>SSH authorized keys</b>, on a line of its own. A line for an older key of this sandbox can go.</li>'
-      + '<li>Click <b>Apply</b> there, then <b>Done</b> here.</li></ol>'
-      + '<textarea id="ub-keyline" rows="4" readonly>' + esc(line) + '</textarea>'
-      + '<input type="button" id="ub-copy" value="Copy line"> '
-      + '<input type="button" value="Open Users › root" onclick="window.open(\'/Users/UserEdit?name=root\', \'_blank\')">'
-      + ' <span id="ub-copied" class="ub-muted"></span></div>';
-    swal({ title: 'SSH key for ' + esc(name), text: html, html: true, confirmButtonText: 'Done' }, reload);
-    $('#ub-copy').on('click', function () { $('#ub-copied').text(copy(line) ? 'copied' : 'select the line and copy it'); });
-  }
-
-  window.ubKey = function (name, renew) {
-    var go = function () {
-      post({ action: renew ? 'rekey' : 'ha', name: name, ha: 'key' }, function (r) {
-        r.ok ? showKey(name, r.message) : say('No key', r.message, false);
-      });
-    };
-    if (!renew) return go();
-    swal({ title: 'New SSH key for ' + esc(name) + '?', html: true, type: 'warning', showCancelButton: true,
-           confirmButtonText: 'Create new key', closeOnConfirm: false,
-           text: 'The current key is deleted. Host access only works again once you\'ve replaced its line in'
-               + ' root\'s SSH authorized keys with the new one.' }, function (yes) { if (yes) go(); });
-  };
-
   window.ubRemove = function (name, dir, keyLabel) {
     // Removed: if root still trusts the sandbox's key, say which line to delete in Users › root.
     var removed = function (data) {
@@ -961,32 +914,6 @@ $js = [
       reload();
     });
   };
-
-  // ---------- host access, fetched per running sandbox ----------
-  function haRender(box, line, out) {
-    var name = box.data('name'), on = /host access: ON/.test(out), keyOk = box.data('key') == 1;
-    var enforced = !on && /prompts:\s+enforced/.test(out);
-    line.toggleClass('ub-ha-on', on);
-    line.find('.ub-ha-state').text(on ? 'ON' : 'off' + (enforced ? ' (prompts still on)' : ''));
-    line.find('input').remove();
-    var b = $('<input type="button" class="ub-right ub-btn">').val(on ? 'Switch off' : 'Switch on').insertAfter(line.find('.ub-ha-state'));
-    if (!on && !keyOk) b.prop('disabled', true).attr('title', 'Add the SSH key first');
-    b.on('click', function () {
-      b.prop('disabled', true); line.find('.ub-ha-state').text('switching…');
-      $.post(EXEC, { action: 'ha', name: name, ha: on ? 'off' : 'on', csrf_token: csrf_token }, null, 'json')
-        .done(function (r) { if (!r.ok) say('Host access', r.message, false); haStatus(box, line); })
-        .fail(function () { line.find('.ub-ha-state').text('error'); });
-    });
-  }
-  function haStatus(box, line) {
-    $.post(EXEC, { action: 'ha', name: box.data('name'), ha: 'status', csrf_token: csrf_token }, null, 'json')
-      .done(function (r) { haRender(box, line, r.message); })
-      .fail(function () { line.find('.ub-ha-state').text('unknown'); });
-  }
-  $('#unbox .ub-box').each(function () {
-    var line = $(this).find('.ub-ha');
-    if (line.length) haStatus($(this), line);
-  });
 
   // ---------- conversations, fetched per running sandbox ----------
   // Choosing one switches at once (Claude restarts in it); only a working Claude asks first.
