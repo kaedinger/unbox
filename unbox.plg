@@ -111,8 +111,9 @@ installpkg /boot/config/plugins/&name;/&name;.txz
 <FILE Run="/bin/bash">
 <INLINE>
 mkdir -p /boot/config/plugins/unbox
-# the Customs rules every sandbox mounts read-only (.unbox in the share; at boot Docker isn't up yet: the page does it)
-php -r 'require "/usr/local/emhttp/plugins/unbox/include/lib.php"; unbox_rules_sync(); unbox_rules_templates(unbox_sandboxes());'
+# the Customs rules every sandbox mounts read-only (.unbox in the share), and in Claude's own CLAUDE.md in place of the
+# host access bullets (at boot Docker isn't up yet: the page does it)
+php -r 'require "/usr/local/emhttp/plugins/unbox/include/customs.php"; $b = unbox_sandboxes(); unbox_rules_sync(); unbox_rules_templates($b); customs_ha_swap($b);'
 echo "Unbox plugin installed successfully."
 </INLINE>
 </FILE>
@@ -124,8 +125,9 @@ echo "Unbox plugin installed successfully."
 -->
 <FILE Run="/bin/bash" Method="remove">
 <INLINE>
-# Customs closed; the rules files say Unbox is gone (sandboxes mount them until recreated), templates lose the mount
-php -r 'require "/usr/local/emhttp/plugins/unbox/include/customs.php"; customs_close_all(); unbox_rules_remove();'
+# Customs closed; the rules files say Unbox is gone (sandboxes mount them until recreated), templates lose the mount,
+# Claude's own CLAUDE.md gets its host access bullets back
+php -r 'require "/usr/local/emhttp/plugins/unbox/include/customs.php"; customs_close_all(); unbox_rules_remove(); customs_ha_restore(unbox_sandboxes());'
 removepkg &name;
 rm -rf /var/run/unbox /tmp/unbox-customs /tmp/unbox-ha-off /tmp/plugins/unbox-stable.txt /tmp/plugins/unbox-beta.txt
 echo "Unbox plugin removed. Sandboxes and their data are untouched; config preserved at /boot/config/plugins/unbox/"

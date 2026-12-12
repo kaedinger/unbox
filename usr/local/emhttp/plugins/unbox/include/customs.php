@@ -211,6 +211,77 @@ function customs_helpers($boxes) {
     }
 }
 
+// ---------- the host access rules in Claude's own CLAUDE.md ----------
+
+// The image's ~/.claude/CLAUDE.md describes host access in two bullets; Unbox swaps them
+// for its Customs bullets (customs-CLAUDE-home.md) and keeps them, with what it put in,
+// in ~/.customs/host-access.json for the restore on removal. Read and written with
+// `docker cp` (works on stopped sandboxes): symlinks stay in the sandbox.
+const CUSTOMS_HA_RULES = '/^- Host access:.*\n(?:[ \t]+\S.*\n)*(?:- When host access is switched on or off.*\n(?:[ \t]+\S.*\n)*)?/m';
+const CUSTOMS_HA_SAVED = '.customs/host-access.json';
+
+// A regular file below the sandbox's home, null if missing, not a file or over 256 KB.
+function customs_home_read($name, $rel) {
+    $t = sys_get_temp_dir() . '/unbox-customs-read-' . bin2hex(random_bytes(6));
+    mkdir($t, 0700);
+    unbox_sh('docker cp ' . escapeshellarg("$name:" . CUSTOMS_HOME . "/$rel") . ' - 2>/dev/null | head -c 1048576 | tar -C '
+             . escapeshellarg($t) . ' --no-same-owner -xf - 2>/dev/null');
+    $f = "$t/" . basename($rel);
+    $text = is_file($f) && !is_link($f) && filesize($f) <= 262144 ? file_get_contents($f) : null;
+    unbox_sh('rm -rf ' . escapeshellarg($t));
+    return $text === false ? null : $text;
+}
+
+function customs_ha_saved($name) {
+    $s = json_decode(customs_home_read($name, CUSTOMS_HA_SAVED) ?? '', true);
+    return is_array($s) && is_string($s['original'] ?? null) && is_string($s['ours'] ?? null) && $s['ours'] !== '' ? $s : null;
+}
+
+// Swapped in every sandbox, or brought up to this plugin version's bullets. Checked again
+// only when the file or the bullets change (stat from the host side, nothing read there).
+function customs_ha_swap($boxes) {
+    $ours = (string)@file_get_contents(__DIR__ . '/customs-CLAUDE-home.md');
+    if ($ours === '') return;
+    foreach ($boxes as $b) {
+        if ($b['home'] === '' || $b['id'] === '' || is_link("{$b['home']}/.claude")) continue;
+        $key = function () use ($b, $ours) {
+            $st = @lstat("{$b['home']}/.claude/CLAUDE.md");
+            return "{$b['id']} " . md5($ours) . ($st ? " {$st['ino']} {$st['mtime']} {$st['size']}" : ' none');
+        };
+        $m = customs_dir($b['name']) . '/ha-rules';
+        if (@file_get_contents($m) === $key()) continue;
+        $text = customs_home_read($b['name'], '.claude/CLAUDE.md');
+        $saved = $text === null ? null : customs_ha_saved($b['name']);
+        $new = null;
+        if ($saved && ($at = strpos($text, $saved['ours'])) !== false) {
+            if ($saved['ours'] !== $ours) $new = substr_replace($text, $ours, $at, strlen($saved['ours']));
+        } elseif ($text !== null && preg_match(CUSTOMS_HA_RULES, $text, $hit, PREG_OFFSET_CAPTURE)) {
+            $saved = ['original' => $hit[0][0]];
+            $new = substr_replace($text, $ours, $hit[0][1], strlen($hit[0][0]));
+        }
+        if ($new !== null) {
+            $saved['ours'] = $ours;
+            $json = json_encode($saved, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PRETTY_PRINT) . "\n";
+            if (!customs_put($b['name'], ['.claude/CLAUDE.md' => [$new, 0644], CUSTOMS_HA_SAVED => [$json, 0600]],
+                             ['.customs' => 0700])[0]) continue;
+            clearstatcache();
+        }
+        @mkdir(dirname($m), 0700, true);
+        file_put_contents($m, $key());
+    }
+}
+
+// Unbox's removal: the original bullets back where Unbox's are; a file whose Customs
+// bullets were changed is left as it is.
+function customs_ha_restore($boxes) {
+    foreach ($boxes as $b) {
+        if (!($saved = customs_ha_saved($b['name']))) continue;
+        $text = customs_home_read($b['name'], '.claude/CLAUDE.md');
+        if ($text === null || ($at = strpos($text, $saved['ours'])) === false) continue;
+        customs_put($b['name'], ['.claude/CLAUDE.md' => [substr_replace($text, $saved['original'], $at, strlen($saved['ours'])), 0644]]);
+    }
+}
+
 // ---------- the watcher ----------
 
 function customs_watcher_alive($name) {

@@ -19,6 +19,7 @@ unbox_ha_retire($boxes);   // host access an older Unbox switched on goes off, o
 unbox_rules_sync();        // the Customs rules the sandboxes mount (also done on install)
 unbox_rules_templates($boxes);   // ... and their templates mount them, also for a Docker tab update
 customs_helpers($boxes);   // the `customs` helper those rules name, in every running sandbox
+customs_ha_swap($boxes);   // Claude's own CLAUDE.md: Customs bullets for the host access ones (also done on install)
 $outdated = array_column(array_filter($boxes, fn($b) => $b['update']), 'name');
 $hi     = unbox_host_info();
 // Shares to switch to: empty or holding only sandboxes (share => number of sandboxes).
