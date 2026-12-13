@@ -46,6 +46,8 @@ const CUSTOMS_SENSITIVE   = '#^/boot/config(/|$)|^/etc/(shadow|gshadow|passwd|su
                           . '|/\.ssh(/|$)|/id_(rsa|dsa|ecdsa|ed25519)[^/]*$|\.(key|pem|p12|pfx|kdbx)$|docker\.cfg$|/\.env$'
                           . '|/[^/]*(secret|passw|credential|token)[^/]*$#i';
 const CUSTOMS_URL         = '/plugins/unbox/Customs.php?name=';
+const CUSTOMS_WINDOW      = 6;         // the window counts as open this long after its last list (it lists every 2 s while shown)
+const CUSTOMS_WAIT        = 110;       // the helper's wait for an answer, if a declaration doesn't say
 
 // ---------- state ----------
 
@@ -326,6 +328,7 @@ function customs_watch($name) {
     $n = 0;
     while (customs_is_open($name)) {
         customs_poll($name, $n === 0);
+        customs_notify_due($name);
         if ($n++ % 900 === 0) customs_cleanup($name);  // about every 30 minutes
         sleep(2);
     }
@@ -377,7 +380,6 @@ function customs_poll($name, $first = false) {
             . ' --no-same-owner --no-same-permissions -- ' . implode(' ', array_map('escapeshellarg', $want)));
         $pending = customs_status($name)['pending'];
         $acks = [];
-        $new = 0;   // declarations now waiting for the user
         foreach ($want as $id => $m) {
             customs_seen($name, $id, true);
             $f = "$t/x/$m";
@@ -393,14 +395,13 @@ function customs_poll($name, $first = false) {
                 if ($err) customs_take($name, $id, null, $err);
                 else foreach ($req['items'] as $i => $one)
                     if (customs_take($name, "$id-" . ($i + 1), $one, null,
-                                     ['batch' => $id, 'n' => $i + 1, 'of' => count($req['items']), 'batch_why' => $req['why']])) { $pending++; $new++; }
-            } elseif (customs_take($name, $id, $req, $err)) { $pending++; $new++; }
+                                     ['batch' => $id, 'n' => $i + 1, 'of' => count($req['items']), 'batch_why' => $req['why']])) $pending++;
+            } elseif (customs_take($name, $id, $req, $err)) $pending++;
             // "auto": approved in advance, nobody is asked
             $auto = !empty(customs_state($name, $id)['auto']);
             $acks[".customs/out/$id.ack"] = [$auto ? "auto\n" : "received\n", 0600];
         }
         if ($acks) customs_put($name, $acks);
-        if ($new > 0) customs_notify($name, $pending);
     } finally {
         unbox_sh('rm -rf ' . escapeshellarg($t));
     }
@@ -453,7 +454,7 @@ function customs_take($name, $id, $req, $err, ?array $batch = null) {
         if (customs_approved_match($name, $req)) $auto = 'always';
     }
     customs_write("$dir/request.json", $req);
-    customs_write("$dir/state.json", ['state' => 'pending', 'at' => time(), 'answered' => 0] + $batch);
+    customs_write("$dir/state.json", ['state' => 'pending', 'at' => time(), 'answered' => 0, 'wait' => $req['wait'] ?? CUSTOMS_WAIT] + $batch);
     customs_log($name, $id, 'declared', ['type' => $req['type'], 'why' => $req['why']] + $batch + $log);
     if (!$auto) return true;
     // approved without a click: by the custom command's "auto", or as always approved
@@ -497,6 +498,30 @@ function customs_fetch($name, $src, $to) {
     }
 }
 
+// The Customs window is open (and shown) if it listed the declarations a moment ago.
+function customs_window_open($name) {
+    $t = @filemtime(customs_dir($name) . '/window');
+    return $t && time() - $t <= CUSTOMS_WINDOW;
+}
+
+// One notification per declaration waiting for the user: at once while the window isn't
+// open, otherwise once half of the helper's wait has passed.
+function customs_notify_due($name) {
+    $window = customs_window_open($name);
+    $pending = 0;
+    $due = [];
+    foreach (glob(CUSTOMS_STAGE . "/$name/*/state.json") ?: [] as $f) {
+        $st = customs_read($f);
+        if (($st['state'] ?? '') !== 'pending') continue;
+        $pending++;
+        if (empty($st['notified']) && (!$window || time() - ($st['at'] ?? 0) >= intdiv($st['wait'] ?? CUSTOMS_WAIT, 2)))
+            $due[] = basename(dirname($f));
+    }
+    if (!$due) return;
+    foreach ($due as $id) customs_state($name, $id, fn($s) => ['notified' => time()] + $s);
+    customs_notify($name, $pending);
+}
+
 function customs_notify($name, $pending) {
     exec('/usr/local/emhttp/webGui/scripts/notify -e ' . escapeshellarg('Unbox Customs')
         . ' -s ' . escapeshellarg("$name: $pending to declare")
@@ -519,8 +544,19 @@ function customs_cleanup($name) {
 // ---------- declarations ----------
 
 // A declaration as Claude's helper writes it, checked and normalised; null with $err set
-// if it can't be taken.
+// if it can't be taken. "wait": how long the helper waits for the answer (a batch's
+// applies to each of its declarations).
 function customs_validate($j, &$err) {
+    $req = customs_validate_one($j, $err);
+    if (!$req) return null;
+    $wait = $j['wait'] ?? CUSTOMS_WAIT;
+    if (!is_int($wait) || $wait < 0) { $err = 'wait must be seconds.'; return null; }
+    $req['wait'] = $wait;
+    if ($req['type'] === 'batch') foreach ($req['items'] as $i => $one) $req['items'][$i]['wait'] = $wait;
+    return $req;
+}
+
+function customs_validate_one($j, &$err) {
     if (!is_array($j)) { $err = 'The declaration is not valid JSON.'; return null; }
     $type = $j['type'] ?? '';
     if (!in_array($type, ['run', 'put', 'get', 'cmd', 'batch'], true)) { $err = "Unknown type \"" . (is_string($type) ? substr($type, 0, 20) : '?') . "\"; this Customs knows: run, put, get, cmd, batch."; return null; }
@@ -951,6 +987,7 @@ function customs_kind($d) {
 // output): the window polls this every 2 seconds and fetches those with customs_item.
 function customs_list($name) {
     if (!customs_sandbox($name)) return ['ok' => false, 'message' => "$name is not a sandbox."];
+    if (is_dir(customs_dir($name))) touch(customs_dir($name) . '/window');   // the window is open: see customs_notify_due
     $items = [];
     foreach (glob(CUSTOMS_STAGE . "/$name/*", GLOB_ONLYDIR) ?: [] as $d) {
         $item = customs_item_read($name, basename($d));

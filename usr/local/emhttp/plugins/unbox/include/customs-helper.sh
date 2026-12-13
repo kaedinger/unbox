@@ -91,11 +91,13 @@ wait_for() {
 declare_it() {   # $1: the declaration (JSON, without id)
   if [ -n "$COLLECT" ]; then printf '%s\n' "$1" >> "$COLLECT"; return; fi
   is_open || { echo "customs: Customs is closed. Ask the user to open it in Unbox (Utilities > Unbox)." >&2; exit 3; }
+  [[ $WAIT =~ ^[0-9]{1,9}$ ]] || die "CUSTOMS_WAIT takes seconds"
   mkdir -p "$D/in" "$D/out" "$D/sent"
   local id
   id=$(date +%Y%m%d-%H%M%S)-$(od -An -N4 -tx4 /dev/urandom | tr -d ' \n')
   touch "$D/sent/$id"
-  jq --arg id "$id" '. + {id: $id}' <<<"$1" > "$D/in/$id.json.tmp" && mv "$D/in/$id.json.tmp" "$D/in/$id.json" ||
+  # wait: Unbox notifies the user once half of it has passed
+  jq --arg id "$id" --argjson w "$((10#$WAIT))" '. + {id: $id, wait: $w}' <<<"$1" > "$D/in/$id.json.tmp" && mv "$D/in/$id.json.tmp" "$D/in/$id.json" ||
     { rm -f "$D/sent/$id"; die "could not write the declaration"; }
   wait_for "$id"
 }
