@@ -74,6 +74,9 @@ $js = [
 #unbox .ub-right { margin-left: auto !important; }
 #unbox input.ub-wide { flex: 1 1 100%; width: 100%; }
 #unbox input.ub-half { flex: 1 1 0; min-width: 0; }
+/* a line without help between lines with help: their closed help still adds the 4px row-gap
+   below them (a flex row can't be shorter than 0), so this one gets it too */
+#unbox .ub-line.ub-as-help { margin-bottom: 10px; }
 #unbox .ub-gap { margin-top: 16px; }
 #unbox .ub-gap2 { margin-top: 32px; }
 #unbox .ub-lbl { cursor: help; user-select: none; }
@@ -195,6 +198,14 @@ $js = [
       <input type="button" class="ub-right ub-btn" value="<?= $b['running'] ? 'Stop' : 'Start' ?>" onclick="ubAct(this, '<?= $b['running'] ? 'stop' : 'start' ?>', '<?=$n?>')">
       <div class="ub-help">Stop ends the whole container, Claude included.</div>
     </div>
+
+  <?php if ($b['running'] && $b['installed'] && !$b['needs_restart'] && ($wait = unbox_apply_waiting($b['name']))): ?>
+    <div class="ub-line ub-as-help">
+      <input type="button" class="ub-wide" value="Restart to apply update" onclick="ubRestartClaude(this, '<?=$n?>')"
+        title="<?= $h("Claude hasn't loaded " . (count($wait) > 1 ? 'these' : 'this') . ' yet: ' . implode(', ', $wait)
+                    . ". Restarts Claude in the same conversation; the sandbox keeps running.") ?>">
+    </div>
+  <?php endif; ?>
 
   <?php if ($key['present']): ?>
     <div class="ub-line">
@@ -791,6 +802,22 @@ $js = [
       .fail(function (x) { say('Autostart', x.status + ' ' + x.statusText, false, reload); });
   });
   window.ubFinish = function (name) { post({ action: 'finish', name: name }); };
+
+  // Restart to apply update: Claude restarts in its conversation; a working Claude asks first.
+  window.ubRestartClaude = function (btn, name, force) {
+    var label = btn.value;
+    btn.value = 'Restarting…';
+    post({ action: 'restart_claude', name: name, force: force ? '1' : '0' }, function (r) {
+      btn.value = label;
+      if (!r.ok && r.message === 'busy') {
+        swal({ title: 'Claude is working', type: 'warning', html: true, showCancelButton: true, confirmButtonText: 'Restart anyway',
+               text: '<div class="ub-swal ub-center">Restarting stops what it\'s doing.</div>' },
+          function (yes) { if (yes) setTimeout(function () { ubRestartClaude(btn, name, true); }, 150); });
+        return;
+      }
+      say(r.ok ? 'Done' : 'Claude not restarted', r.message, r.ok, r.ok ? reload : null);
+    });
+  };
 
   window.ubInstall = function (name) {
     var w = window.open('', 'unbox-' + name, 'width=1100,height=760');

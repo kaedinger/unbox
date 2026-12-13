@@ -465,19 +465,30 @@ function unbox_rules_files() {
 
 // Written in place: a single-file bind mount stays on the inode it was made with, so a
 // replaced file would go unseen.
+// Returns whether it changed.
 function unbox_rules_write($f, $text) {
-    if (@file_get_contents($f) === $text) return;
+    if (@file_get_contents($f) === $text) return false;
     @mkdir(dirname($f), 0755, true);
     $h = @fopen($f, 'c');
-    if (!$h) return;
+    if (!$h) return false;
     ftruncate($h, 0); fwrite($h, $text); fclose($h);
     chmod($f, 0644);
+    return true;
 }
 
-// The rules as this plugin version has them, in every rules file in use.
+// The rules as this plugin version has them, in every rules file in use. A changed file
+// waits for a restart of every Claude that mounts it.
 function unbox_rules_sync() {
     $text = (string)@file_get_contents(__DIR__ . '/customs-CLAUDE.md');
-    if ($text !== '') foreach (unbox_rules_files() as $f) unbox_rules_write($f, $text);
+    if ($text === '') return;
+    $changed = array_filter(unbox_rules_files(), fn($f) => unbox_rules_write($f, $text));
+    if (!$changed) return;
+    foreach (unbox_sandboxes() as $b) {
+        $c = unbox_inspect($b['name']);
+        foreach ($c['Mounts'] ?? [] as $m)
+            if (($m['Destination'] ?? '') === UNBOX_RULES_IN && in_array($m['Source'] ?? '', $changed, true))
+                unbox_apply_note($b['name'], UNBOX_APPLY_RULES);
+    }
 }
 
 // A template's Path entries for the managed CLAUDE.md (DOMXPath); $ours: only Unbox's.
@@ -1171,10 +1182,49 @@ function unbox_conversations($name) {
     return [true, ['supported' => true, 'busy' => $s && ($s['status'] ?? 'idle') !== 'idle', 'list' => $list]];
 }
 
+// ---------- updates Claude hasn't loaded ----------
+// What Claude reads only when it starts (its rules) and Unbox changed: per sandbox, what
+// and when. The sandbox row offers a restart while the running Claude started before.
+
+const UNBOX_APPLY          = '/var/run/unbox/apply';   // <name>.json: {what: unix time in ms}
+const UNBOX_APPLY_RULES    = 'the Customs rules';
+const UNBOX_APPLY_CLAUDEMD = 'the Customs part of its CLAUDE.md';
+
+function unbox_apply_note($name, $what) {
+    @mkdir(UNBOX_APPLY, 0700, true);
+    $f = UNBOX_APPLY . "/$name.json";
+    $j = json_decode((string)@file_get_contents($f), true) ?: [];
+    $j[$what] = (int)(microtime(true) * 1000);
+    file_put_contents($f, json_encode($j));
+}
+
+// What the running Claude hasn't loaded yet, oldest first; [] while Claude isn't running.
+function unbox_apply_waiting($name) {
+    $j = json_decode((string)@file_get_contents(UNBOX_APPLY . "/$name.json"), true);
+    if (!$j || !($c = unbox_inspect($name)) || !($s = unbox_claude_session($c))) return [];
+    asort($j);
+    return array_keys(array_filter($j, fn($t) => $t > ($s['startedAt'] ?? PHP_INT_MAX)));
+}
+
+// Restarts Claude in the conversation it's in, so it loads what's waiting. $force: also
+// while it's working (otherwise that's reported back, to ask first).
+function unbox_restart_claude($name, $force) {
+    $c = unbox_inspect($name);
+    if (!$c || !unbox_is_sandbox($c) || empty($c['State']['Running'])) return [false, "$name is not running."];
+    $s = unbox_claude_session($c);
+    if (!$s) return [false, "Claude isn't running in $name right now. Open the terminal to see why."];
+    if (!$force && ($s['status'] ?? 'idle') !== 'idle') return [false, 'busy'];
+    $id = unbox_conv_current($c);
+    if ($id === '') return [false, "Claude's conversation in $name is unknown, so it can't be continued."];
+    [$ok, $msg] = unbox_switch_conv($name, $id, true);
+    return [$ok, $ok ? 'Claude restarted in the same conversation.' : $msg];
+}
+
 // Restarts Claude in conversation $id: ~/.switch-to names it, then the autostart
 // loop's child is stopped (Claude, or the sleep before restarting it after a crash);
 // the loop starts Claude again at once. Done when Claude runs in $id with Remote Control.
-function unbox_switch_conv($name, $id) {
+// $restart: also when Claude is in $id already.
+function unbox_switch_conv($name, $id, $restart = false) {
     if (!is_string($id) || !preg_match(UNBOX_UUID, $id)) return [false, 'Unknown conversation.'];
     $c = unbox_inspect($name);
     if (!$c || !unbox_is_sandbox($c) || empty($c['State']['Running'])) return [false, "$name is not running."];
@@ -1182,7 +1232,7 @@ function unbox_switch_conv($name, $id) {
     if ($dir === '' || !is_file("$dir/$id.jsonl")) return [false, 'This conversation no longer exists.'];
     if (!unbox_conv_supported($name)) return [false, "$name's image can't switch conversations yet. Update it on the Docker tab."];
     $s = unbox_claude_session($c);
-    if ($s && ($s['sessionId'] ?? '') === $id && !empty($s['bridgeSessionId'])) return [true, 'Claude is already in this conversation.'];
+    if (!$restart && $s && ($s['sessionId'] ?? '') === $id && !empty($s['bridgeSessionId'])) return [true, 'Claude is already in this conversation.'];
     $t = (int)(microtime(true) * 1000);
     // as the sandbox user, inside the sandbox: its home is written from there only
     $sh = 'printf "%s\n" "$1" > ~/.switch-to && loop=$(pgrep -of "^bash -c keep=") && pkill -TERM -P "$loop"'

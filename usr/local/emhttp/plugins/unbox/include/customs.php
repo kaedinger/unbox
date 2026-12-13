@@ -191,17 +191,22 @@ function customs_deliver($name, $state, $helper = false) {
     }
     $r = customs_put($name, $files, ['.customs' => 0700, '.customs/in' => 0700, '.customs/out' => 0700]);
     // A sandbox recreated since Unbox mounts the rules has them already (read-only);
-    // older ones get a copy until their next recreate.
-    if ($r[0] && $state === 'open' && !unbox_rules_mounted(unbox_inspect($name) ?: []))
-        customs_put($name, ['CLAUDE.md' => [file_get_contents(__DIR__ . '/customs-CLAUDE.md'), 0644]], [],
-                    '/etc/claude-code', '0:0');
+    // older ones get a copy until their next recreate. A changed copy waits for Claude's
+    // restart.
+    $rules = file_get_contents(__DIR__ . '/customs-CLAUDE.md');
+    if ($r[0] && ($state === 'open' || $helper) && !unbox_rules_mounted(unbox_inspect($name) ?: [])
+        && customs_read_file($name, UNBOX_RULES_IN) !== $rules
+        && customs_put($name, ['CLAUDE.md' => [$rules, 0644]], [], dirname(UNBOX_RULES_IN), '0:0')[0])
+        unbox_apply_note($name, UNBOX_APPLY_RULES);
     return $r;
 }
 
 // The helper in every running sandbox, also where Customs was never opened (the mounted
-// rules name `customs`), and after a plugin update: once per container and helper version.
+// rules name `customs`), and after a plugin update: once per container and version of
+// the helper and the rules.
 function customs_helpers($boxes) {
-    $v = md5(file_get_contents(__DIR__ . '/customs-helper.sh') . file_get_contents(__DIR__ . '/customs-README.md'));
+    $v = md5(file_get_contents(__DIR__ . '/customs-helper.sh') . file_get_contents(__DIR__ . '/customs-README.md')
+             . file_get_contents(__DIR__ . '/customs-CLAUDE.md'));
     foreach ($boxes as $b) {
         if (!$b['running'] || $b['id'] === '') continue;
         $m = customs_dir($b['name']) . '/helper';
@@ -222,17 +227,20 @@ function customs_helpers($boxes) {
 const CUSTOMS_HA_RULES = '/^- Host access:.*\n(?:[ \t]+\S.*\n)*(?:- When host access is switched on or off.*\n(?:[ \t]+\S.*\n)*)?/m';
 const CUSTOMS_HA_SAVED = '.customs/host-access.json';
 
-// A regular file below the sandbox's home, null if missing, not a file or over 256 KB.
-function customs_home_read($name, $rel) {
+// A regular file in the sandbox ($path absolute), null if missing, not a file or over 256 KB.
+function customs_read_file($name, $path) {
     $t = sys_get_temp_dir() . '/unbox-customs-read-' . bin2hex(random_bytes(6));
     mkdir($t, 0700);
-    unbox_sh('docker cp ' . escapeshellarg("$name:" . CUSTOMS_HOME . "/$rel") . ' - 2>/dev/null | head -c 1048576 | tar -C '
+    unbox_sh('docker cp ' . escapeshellarg("$name:$path") . ' - 2>/dev/null | head -c 1048576 | tar -C '
              . escapeshellarg($t) . ' --no-same-owner -xf - 2>/dev/null');
-    $f = "$t/" . basename($rel);
+    $f = "$t/" . basename($path);
     $text = is_file($f) && !is_link($f) && filesize($f) <= 262144 ? file_get_contents($f) : null;
     unbox_sh('rm -rf ' . escapeshellarg($t));
     return $text === false ? null : $text;
 }
+
+// The same, below the sandbox's home.
+function customs_home_read($name, $rel) { return customs_read_file($name, CUSTOMS_HOME . "/$rel"); }
 
 function customs_ha_saved($name) {
     $s = json_decode(customs_home_read($name, CUSTOMS_HA_SAVED) ?? '', true);
@@ -267,6 +275,7 @@ function customs_ha_swap($boxes) {
             if (!customs_put($b['name'], ['.claude/CLAUDE.md' => [$new, 0644], CUSTOMS_HA_SAVED => [$json, 0600]],
                              ['.customs' => 0700])[0]) continue;
             clearstatcache();
+            unbox_apply_note($b['name'], UNBOX_APPLY_CLAUDEMD);
         }
         @mkdir(dirname($m), 0700, true);
         file_put_contents($m, $key());

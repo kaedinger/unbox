@@ -101,6 +101,10 @@ case 'switch':
     $res = unbox_switch_conv($name, $_POST['id'] ?? '');
     break;
 
+case 'restart_claude':   // "busy" as the message: Claude is working, ask first (force=1)
+    $res = unbox_restart_claude($name, ($_POST['force'] ?? '') === '1');
+    break;
+
 case 'customs':
     require_once __DIR__ . '/customs.php';
     $res = customs_switch($name, $_POST['do'] ?? '');
