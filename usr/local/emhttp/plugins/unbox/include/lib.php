@@ -111,6 +111,15 @@ function unbox_continues($c) {
     return !preg_match('/^([Nn]|0$|[Ff]alse$|[Oo]ff$)/', unbox_env($c, 'SANDBOX_CONTINUE'));
 }
 
+// A sandbox's archives: home and workspace, named by sandbox (<name>-home-DATE.tar.gz)
+// or, from older images, claude-home-DATE.tar.gz. Path => modification time.
+function unbox_backup_files($dir) {
+    $out = [];
+    foreach (glob("$dir/*.tar.gz") ?: [] as $f)
+        if (preg_match('/-(home|workspace)-\d{4}-\d\d-\d\d\.tar\.gz$/', $f) && is_file($f)) $out[$f] = filemtime($f);
+    return $out;
+}
+
 // ---------- discovery ----------
 
 // The Docker tab shows <name>-icon.png from its icon folders. Unraid makes it only for an
@@ -139,8 +148,8 @@ function unbox_sandboxes() {
         unbox_icon_restore($name);
         $backup = unbox_mount($c, '/backup');
         $last = 0; $lastf = '';
-        if ($backup) foreach (glob("$backup/claude-home-*.tar.gz") ?: [] as $f)
-            if (($t = filemtime($f)) > $last) { $last = $t; $lastf = $f; }
+        if ($backup) foreach (unbox_backup_files($backup) as $f => $t)
+            if ($t > $last) { $last = $t; $lastf = $f; }
         $home = unbox_mount($c, '/home/claude');
         $running = !empty($c['State']['Running']);
         // Read from the host side of the home mount: nothing in the sandbox is run.
