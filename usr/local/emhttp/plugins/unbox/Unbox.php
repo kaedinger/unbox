@@ -289,7 +289,7 @@ $js = [
           <span class="ub-path"><?= $h(unbox_rel($b['last_file'])) ?></span><br>
           <?php endif; ?>
           <?php if ($b['backup']): ?>Daily archives, written by the sandbox itself, so they also hold the files a
-          backup of the share can't read: <?= $b['bk']['secrets'] ? 'the whole home, logins and keys included, except
+          backup of the share can't read: <?= $b['bk']['secrets'] ? 'the whole home, secrets included, except
           the tools in <code>~/.local</code>' : 'Claude\'s memory, conversations and settings (no logins, no keys)' ?><?=
           $b['bk']['workspace'] ? ', and the workspace without dependencies and caches' : '' ?>.
           <?php else: ?>The sandbox has no backup folder, so it writes no backups.<?php endif; ?></div>
@@ -365,14 +365,15 @@ $js = [
   <dt class="ub-has-help" onclick="ubHelp(this)">Backup</dt>
   <dd>
     <div class="ub-hint" id="ub-h-keep"></div>
-    <div class="ub-line"><label><input type="checkbox" id="ub-bk-ws"> the workspace too</label></div>
-    <div class="ub-line"><label><input type="checkbox" id="ub-bk-sec"> logins and keys too</label></div>
-    <div class="ub-line">keep the last <input type="text" class="ub-short" id="ub-bk-keep" value="<?= UNBOX_BK_KEEP ?>" autocomplete="off"></div>
+    <div class="ub-line"><label><input type="checkbox" id="ub-bk-sec"> include secrets</label></div>
+    <div class="ub-line"><label><input type="checkbox" id="ub-bk-ws"> also create workspace backup</label></div>
+    <div class="ub-line">keep the last <input type="text" class="ub-short" id="ub-bk-keep" value="<?= UNBOX_BK_KEEP ?>" autocomplete="off"> backups</div>
     <div class="ub-help">Daily archives in the sandbox's backup folder, of Claude's memory, conversations and settings.
       The sandbox writes them itself, so they also hold files a backup of the share can't read.<br>
-      <b>Workspace</b>: the projects too, without dependencies, build output and caches.<br>
-      <b>Logins and keys</b>: the whole home, except the tools in <code>~/.local</code>. Whoever can read the backup
-      folder can read them.<br>
+      <b>Include secrets</b>: the whole home instead, so also Claude's login, SSH keys, Git and GitHub credentials
+      and any other tokens or passwords stored there. Not included: the tools in <code>~/.local</code>, caches and
+      plugin downloads. Whoever can read the backup folder can read the secrets.<br>
+      <b>Workspace backup</b>: a second archive of the projects, without dependencies, build output and caches.<br>
       <b>Keep</b>: how many archives of each kind stay, 1 to 9999.<br>
       Needs a current sandbox image.</div>
   </dd>
@@ -678,7 +679,7 @@ $js = [
     else hint('allow', '');
 
     if (!/^[1-9][0-9]{0,3}$/.test($('#ub-bk-keep').val().trim())) { hint('keep', 'A number from 1 to 9999.', 'err'); ok = false; }
-    else if ($('#ub-bk-sec').prop('checked')) hint('keep', 'Logins and keys in the archives: whoever can read the backup folder can read them.', 'warn');
+    else if ($('#ub-bk-sec').prop('checked')) hint('keep', 'Secrets in the archives: whoever can read the backup folder can read them.', 'warn');
     else hint('keep', '');
 
     // Editing: say what saving does before it's done.

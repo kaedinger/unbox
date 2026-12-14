@@ -31,7 +31,7 @@ Each sandbox gets a folder in one share:
 |---|---|---|
 | `<share>/<name>/home` | `/home/claude` | Claude Code, its login, settings, memory and conversations |
 | `<share>/<name>/workspace` | `/workspace` | Projects Claude works on |
-| `<share>/<name>/backup` | `/backup` | Daily archives of memory, conversations and settings; optionally also logins and keys, and the workspace |
+| `<share>/<name>/backup` | `/backup` | Daily archives of memory, conversations and settings; optionally also secrets (logins, keys, tokens), and the workspace |
 
 ### Unbox Customs
 
@@ -92,7 +92,7 @@ Host access isn't switched back on.
 - **Autostart** - the same switch as on the Docker tab
 - **Share setup** - create a share on a pool or the array, or use an existing one that is empty or already holds sandboxes
 - **Safe removal** - data is only deleted on request, with a second confirmation, and only in the standard layout; a reminder names the SSH key line to remove from root's keys
-- **Backups per sandbox** - daily archives written by the sandbox itself, so they also hold files a backup of the share can't read; optionally with logins and keys, and with the workspace (without dependencies and caches); as many kept as you like; the last one shown
+- **Backups per sandbox** - daily archives written by the sandbox itself, so they also hold files a backup of the share can't read; optionally with secrets (logins, keys, tokens), and with the workspace (without dependencies and caches); as many kept as you like; the last one shown
 - **Renaming** a sandbox renames its archives too
 - **Uninstalling Unbox** leaves every sandbox, its data and the settings in place
 - **Stable and beta channel** - switch between them on the page

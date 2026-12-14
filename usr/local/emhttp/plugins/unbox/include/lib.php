@@ -123,7 +123,7 @@ function unbox_continues($c) {
 // defaults: no workspace, no secrets, 7 kept. Older images ignore them.
 const UNBOX_BK_KEEP      = 7;
 const UNBOX_BK_WS_DESC   = 'yes: also a daily archive of /workspace, without dependencies, build output and caches.';
-const UNBOX_BK_SEC_DESC  = 'yes: the home archive holds the whole home, logins and keys included; the archives are readable by everyone who can read the backup folder. no: memory, conversations and settings only.';
+const UNBOX_BK_SEC_DESC  = 'yes: the home archive holds the whole home, secrets included (Claude\'s login, SSH keys, Git and GitHub credentials, other tokens); the archives are readable by everyone who can read the backup folder. no: memory, conversations and settings only.';
 const UNBOX_BK_KEEP_DESC = 'How many daily archives of each kind (home, workspace) are kept.';
 
 function unbox_on($v) { return (bool)preg_match('/^([Yy]|1$|[Tt]rue$|[Oo]n$)/', (string)$v); }
@@ -146,8 +146,8 @@ function unbox_backup_input($workspace, $secrets, $keep) {
 function unbox_backup_vars($bk) {
     $bk ??= ['workspace' => false, 'secrets' => false, 'keep' => UNBOX_BK_KEEP];
     return [
-        'SANDBOX_BACKUP_WORKSPACE' => ['Back up the workspace', 'no|yes', UNBOX_BK_WS_DESC, $bk['workspace'] ? 'yes' : 'no'],
-        'SANDBOX_BACKUP_SECRETS'   => ['Back up logins and keys', 'no|yes', UNBOX_BK_SEC_DESC, $bk['secrets'] ? 'yes' : 'no'],
+        'SANDBOX_BACKUP_WORKSPACE' => ['Back up workspace', 'no|yes', UNBOX_BK_WS_DESC, $bk['workspace'] ? 'yes' : 'no'],
+        'SANDBOX_BACKUP_SECRETS'   => ['Back up secrets', 'no|yes', UNBOX_BK_SEC_DESC, $bk['secrets'] ? 'yes' : 'no'],
         'SANDBOX_BACKUP_KEEP'      => ['Backups to keep', (string)UNBOX_BK_KEEP, UNBOX_BK_KEEP_DESC, (string)$bk['keep']],
     ];
 }
