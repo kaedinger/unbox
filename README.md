@@ -2,6 +2,11 @@
 
 Runs Claude Code in containers on the Unraid server, where it works unattended and without permission prompts, while the LAN and the server stay out of its reach. Unbox creates and manages any number of these sandboxes and, when a task needs it, gives a single sandbox root access to the server - with every action approved in Remote Control.
 
+<table><tr>
+<td width="52"><img src="https://raw.githubusercontent.com/kaedinger/unbox-sandbox/main/images/beta.svg" width="48" alt="Beta"></td>
+<td><b>New in the beta: <a href="https://github.com/kaedinger/unbox/tree/beta#unbox-customs">Unbox Customs</a> replaces host access.</b> The sandbox never reaches the server. Claude declares commands and files for it, and only what you approve runs.</td>
+</tr></table>
+
 <p align="center">
   <img src="images/header.png" alt="Unbox banner" />
 </p>
@@ -34,6 +39,11 @@ Each sandbox gets a folder in one share:
 | `<share>/<name>/backup` | `/backup` | Daily archives of memory, conversations and settings (no login, no keys) |
 
 ### Host access
+
+<table><tr>
+<td width="52"><img src="https://raw.githubusercontent.com/kaedinger/unbox-sandbox/main/images/beta.svg" width="48" alt="Beta"></td>
+<td>In the beta, host access goes through <a href="https://github.com/kaedinger/unbox/tree/beta#unbox-customs">Unbox Customs</a> instead: the firewall stays closed and only what you approve runs. What follows is host access in the stable release.</td>
+</tr></table>
 
 Off by default. Switched on for one sandbox, its Claude may `ssh host` and is root on the server, in manual mode: every action needs approval in Remote Control. Switched off, the firewall blocks the server again and Claude is back in bypass mode. Switching restarts only Claude; the conversation continues. Permission rules, hooks and MCP servers then come only from the managed settings (the sandbox's `SANDBOX_HOST_ACCESS_SETTINGS=all` keeps Claude's own). We recommend not turning host access on unless you need it; see [the risks](https://github.com/kaedinger/unbox-sandbox#host-access).
 
