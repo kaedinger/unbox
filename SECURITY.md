@@ -7,8 +7,8 @@ It helps a lot if you include the version, the steps to reproduce and what an at
 ## What I'm especially glad to hear about
 
 - Ways out of a sandbox: reaching the LAN, the server or other containers past the firewall, or changing the firewall from inside.
-- Host access: Claude keeping or getting access to the server while host access is off, or acting on it without approval while it's on.
-- Code that runs as root on the server (`host-access.sh`, Unbox) being made to do something else by files or settings from a sandbox.
+- Host access through Customs: Claude reaching the server other than by a declaration, getting something run that wasn't approved, or a declaration showing something different from what then runs or is written.
+- Code that runs as root on the server (Unbox, Customs, `host-access.sh`) being made to do something else by files or settings from a sandbox.
 
 ## Not covered here
 

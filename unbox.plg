@@ -16,7 +16,7 @@
   pluginURL="&pluginURL;"
   icon="cubes"
   min="7.2.0"
-  description="Sandboxed Claude Code containers: create, remove and manage several sandboxes, each firewalled against your LAN, and switch host access per sandbox. All from Utilities > Unbox."
+  description="Sandboxed Claude Code containers: create, remove and manage several sandboxes, each firewalled against your LAN. Host access through Unbox Customs: Claude declares commands and files for the server, and only what you approve runs. All from Utilities > Unbox."
 >
 
 <CHANGES>

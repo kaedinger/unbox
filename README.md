@@ -1,6 +1,6 @@
 # Unbox - A sandboxed Claude Code for Unraid
 
-Runs Claude Code in containers on the Unraid server, where it works unattended and without permission prompts, while the LAN and the server stay out of its reach. Unbox creates and manages any number of these sandboxes and, when a task needs it, gives a single sandbox root access to the server - with every action approved in Remote Control.
+Runs Claude Code in containers on the Unraid server, where it works unattended and without permission prompts, while the LAN and the server stay out of its reach. Unbox creates and manages any number of these sandboxes. When a task needs the server, Claude declares what it wants done there, and nothing runs until you approve it in Unbox Customs.
 
 <p align="center">
   <img src="images/header.png" alt="Unbox banner" />
@@ -33,11 +33,44 @@ Each sandbox gets a folder in one share:
 | `<share>/<name>/workspace` | `/workspace` | Projects Claude works on |
 | `<share>/<name>/backup` | `/backup` | Daily archives of memory, conversations and settings (no login, no keys) |
 
-### Host access
+### Unbox Customs
 
-Off by default. Switched on for one sandbox, its Claude may `ssh host` and is root on the server, in manual mode: every action needs approval in Remote Control. Switched off, the firewall blocks the server again and Claude is back in bypass mode. Switching restarts only Claude; the conversation continues. Permission rules, hooks and MCP servers then come only from the managed settings (the sandbox's `SANDBOX_HOST_ACCESS_SETTINGS=all` keeps Claude's own). We recommend not turning host access on unless you need it; see [the risks](https://github.com/kaedinger/unbox-sandbox#host-access).
+Customs is the only way from a sandbox to the server. Claude *declares* what it wants done there: a command to run, a file to write, or a file or folder to fetch. You approve or refuse each declaration in the Customs window. What you approve runs as root on the server, and nothing else does. The firewall stays closed and the sandbox has no SSH key and no network path to the server. Claude stays in bypass mode and keeps working while it waits for your decision.
 
-For this, Unraid has to trust the sandbox's own SSH key once: Unbox creates it and shows the line for *Users → root → SSH authorized keys*. Unbox never edits `authorized_keys` itself. The switch runs `host-access.sh` as root on the host. The script ships with Unbox, never comes from an image or the running sandbox, and executes nothing the sandbox could have changed.
+- **Per sandbox, closed by default.** *Allow* opens Customs for one sandbox. *Deny* closes it and refuses everything waiting. A reboot closes it too.
+- **You see what runs.** Commands run without a shell, with the server's own `PATH` and a fixed environment, so nothing in the sandbox can swap the program behind a name. Scripts are shown in full, whether given as code (`bash -c`, `php -r`) or as the program itself. Arguments that name a server file link to that file. Characters outside plain ASCII are marked.
+- **Files.** `customs put` shows a diff against the file on the server, or the whole file if it's new. Archives and packages show their listing, each member compared with the same path on the server, and `install/doinst.sh`. A `.plg` lists its download URLs. Exactly what you reviewed is written; if the server file changed in the meantime, nothing is written. `customs get` copies a file or folder into the sandbox and flags paths that may hold secrets.
+- **Fewer clicks for what you trust.** Custom commands are your own commands, with typed parameters that are checked before anything is shown, e.g. *the last N lines of a log in /var/log*. Each one either asks every time or runs without asking. You write custom commands in an extensive editor, with help on every key next to it. They're shared by all sandboxes, and a command can be limited to some of them. Claude sees them as soon as you save. A single command can also be approved for good: the same arguments, folder, program and file contents run without asking, and any difference asks again. Batches declare several things at once, but you still decide each one.
+- **Notifications** when Claude declares something while the Customs window is closed, or when a declaration has waited half as long as Claude waits for an answer.
+- **A log** of every declaration and decision in `/var/log/unbox-customs.log`.
+
+Unbox puts the `customs` helper into every running sandbox and tells Claude how to use it in two places:
+- a read-only managed `CLAUDE.md`, which the sandboxes mount from `<share>/.unbox/`;
+- Claude's own `~/.claude/CLAUDE.md`, where the Customs bullets replace the old host access ones.
+
+Claude reads these rules when it starts. If they change while it runs, **Restart to apply update** restarts Claude in the same conversation.
+
+Customs shows you exactly what will run. What an approved program, script or package then does on the server is still yours to judge.
+
+### Coming from host access
+
+Customs replaces host access. When you update Unbox:
+
+1. Host access is switched off in every sandbox where it was on. Claude restarts in bypass mode and continues its conversation.
+2. Every sandbox whose SSH key root still trusts shows **Root still trusts this sandbox's SSH key**, with the end of the key's line. Delete that line in *Users → root → SSH authorized keys*. Unbox never edits `authorized_keys` itself, so the hint stays until you do.
+3. Claude's own `CLAUDE.md` gets the Customs bullets in place of the host access ones. The old bullets are kept, and uninstalling Unbox puts them back.
+4. Every sandbox's template gets the read-only mount for the Customs rules. A container gets the mount the next time it's recreated, e.g. by an image update or an edit. Until then, Unbox copies the rules in.
+
+### Without Unbox
+
+Customs is part of Unbox, not of the image, and the image is unchanged. A sandbox run from the image alone has no Customs: the server stays out of reach, and host access works by hand as before (see [unbox-sandbox](https://github.com/kaedinger/unbox-sandbox#host-access)).
+
+Uninstalling Unbox closes Customs for every sandbox. The sandboxes and their data stay, and:
+- each rules file says that Unbox was removed;
+- the mount leaves the templates, but a container keeps it until it's recreated;
+- Claude's own `CLAUDE.md` gets its old bullets back.
+
+Host access isn't switched back on.
 
 ---
 
@@ -52,7 +85,8 @@ For this, Unraid has to trust the sandbox's own SSH key once: Unbox creates it a
 - **Conversation switch** - a list per sandbox: choose a conversation and Claude restarts in it, so Remote Control follows
 - **Update all** sandboxes to the newest image
 - **Claude warnings** - when Claude waits for an answer in its terminal, or Remote Control isn't connected (with **Restart RC**)
-- **Host access per sandbox** - root SSH to the server only while switched on, with prompts
+- **Unbox Customs** - Claude declares commands and files for the server; you approve or refuse each one, and only approved ones run. Custom commands, approval for good, batches, notifications
+- **Restart to apply update** - when Claude's rules changed while it runs, it restarts in the same conversation
 - **Edit** - memory and CPUs change live; name, LAN exceptions and the conversation setting recreate the container with the same folders. A sandbox is renamed with its folder
 - **Continues after restarts** - optional: after Start/Stop, an image update or a reboot, Claude picks up the last conversation
 - **Autostart** - the same switch as on the Docker tab
@@ -93,6 +127,8 @@ Then, under *Utilities → Unbox*:
 |---|---|---|
 | `SHARE` | *(empty)* | Share for new sandboxes |
 | `IMAGE` | `ghcr.io/kaedinger/unbox-sandbox:latest` | Image for new sandboxes. Not on the settings page |
+
+Customs keeps its custom commands in `customs.json` and the commands approved for good in `customs-approved.json`, in the same folder. Both are managed in the Customs window.
 
 Per sandbox, the container's variables (set by Unbox, also editable on the Docker tab): `SANDBOX_ALLOW`, `SANDBOX_CONTINUE`, `SANDBOX_BLOCK` - see [unbox-sandbox](https://github.com/kaedinger/unbox-sandbox#configuration-reference).
 
