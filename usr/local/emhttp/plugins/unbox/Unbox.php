@@ -136,7 +136,6 @@ $js = [
   overflow: hidden; max-height: 0; opacity: 0; flex-basis: 100%;
   transition: max-height .25s ease, opacity .2s ease, padding .2s ease, margin-top .2s ease, border-color .2s ease;
   background: #fff; color: #111; font-size: .9em; line-height: 1.5;
-  /* closed: -4px cancels the line's row-gap, so a line with help is as tall as one without */
   border-radius: 4px; border: 1px solid transparent; padding: 0 10px; margin-top: -4px; box-sizing: border-box;
 }
 #unbox .ub-help.open { opacity: 1; padding: 7px 10px; margin-top: 5px; border-color: #ccc; }
