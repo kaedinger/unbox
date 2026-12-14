@@ -66,8 +66,10 @@ case 'rcstart':
     break;
 
 case 'create':
-    $res = unbox_create(trim($name), trim($_POST['allow'] ?? ''), unbox_mem_unit($_POST['memory'] ?? ''), trim($_POST['cpus'] ?? ''),
-                        ($_POST['continue'] ?? '1') !== '0');
+    [$bk, $err] = unbox_backup_input($_POST['backup_ws'] ?? '0', $_POST['backup_secrets'] ?? '0', $_POST['backup_keep'] ?? UNBOX_BK_KEEP);
+    $res = $bk === null ? [false, $err]
+         : unbox_create(trim($name), trim($_POST['allow'] ?? ''), unbox_mem_unit($_POST['memory'] ?? ''), trim($_POST['cpus'] ?? ''),
+                        ($_POST['continue'] ?? '1') !== '0', $bk);
     break;
 
 case 'created':
@@ -75,8 +77,10 @@ case 'created':
     break;
 
 case 'edit':
-    $res = unbox_edit($name, trim($_POST['new'] ?? ''), trim($_POST['allow'] ?? ''), unbox_mem_unit($_POST['memory'] ?? ''), trim($_POST['cpus'] ?? ''),
-                      ($_POST['continue'] ?? '1') !== '0');
+    [$bk, $err] = unbox_backup_input($_POST['backup_ws'] ?? '0', $_POST['backup_secrets'] ?? '0', $_POST['backup_keep'] ?? UNBOX_BK_KEEP);
+    $res = $bk === null ? [false, $err]
+         : unbox_edit($name, trim($_POST['new'] ?? ''), trim($_POST['allow'] ?? ''), unbox_mem_unit($_POST['memory'] ?? ''), trim($_POST['cpus'] ?? ''),
+                      ($_POST['continue'] ?? '1') !== '0', $bk);
     break;
 
 case 'remove':
