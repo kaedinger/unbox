@@ -170,7 +170,8 @@
 
     if (st.batch) {
       var bl = el('p', 'batchline', 'Part ' + st.n + ' of ' + st.of + ' of a batch: each part is decided on its own.');
-      if (req.batch_why) {
+      // the batch's reason goes in the head line, unless the part has a reason of its own
+      if (req.batch_why && req.why) {
         bl.appendChild(document.createTextNode(' Claude\'s reason for the batch: '));
         bl.appendChild(textBlock('why-text', req.batch_why, flags));
       }
@@ -182,14 +183,16 @@
     if (pending && !src) { c.appendChild(el('p', 'muted', 'Loading the declaration\u2026')); return c; }
 
     // Claude's reason: in the head line, right-aligned (before the state of a decided one)
-    var reason = el('span', 'reason' + (req.why ? '' : ' muted'), req.why ? null : '(no reason given)');
-    if (req.why) {
-      var v = vis(req.why);
+    // (a batch part without one of its own: the batch's)
+    var why = req.why || (st.batch && req.batch_why) || '';
+    var reason = el('span', 'reason' + (why ? '' : ' muted'), why ? null : '(no reason given)');
+    if (why) {
+      var v = vis(why);
       reason.appendChild(v[0]);
       flags.tokens += v[1];
       flags.bidi += v[2];
     }
-    reason.title = 'Claude\'s reason for the command';
+    reason.title = req.why || !why ? 'Claude\'s reason for the command' : 'Claude\'s reason for the batch';
     head.insertBefore(reason, head.querySelector('.card-state'));
 
     var bodyOf = { put: putBody, get: getBody, cmd: cmdBody }[req.type] || runBody;
