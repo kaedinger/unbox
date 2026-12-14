@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
   <!ENTITY name       "unbox">
   <!ENTITY author     "kaedinger">
-  <!ENTITY version   "2026.12.08.38110">
+  <!ENTITY version   "2026.12.14.43637-beta">
   <!ENTITY launch     "Utilities/Unbox">
   <!ENTITY releaseURL "https://github.com/kaedinger/unbox/releases/latest/download">
   <!ENTITY pluginURL  "&releaseURL;/unbox.plg">
@@ -20,6 +20,15 @@
 >
 
 <CHANGES>
+### 2026.12.14.43637-beta
+- feat: Unbox Customs is host access: Claude declares commands, files to write and files to fetch for the server with `customs`; you approve or refuse each one in the Customs window, and only approved ones run, as root, without a shell. The sandbox's firewall stays closed and Claude stays in bypass mode
+- feat: Customs shows what runs: scripts in full, file changes as a diff, archive and package contents compared with the server, a .plg's download URLs, paths that may hold secrets, characters outside plain ASCII
+- feat: Customs: custom commands with checked parameters in an editor with help, approval for good, batches, notifications, a log in /var/log/unbox-customs.log
+- feat: Allow/Deny and Open customs per sandbox; Customs is closed by default and after a reboot
+- feat: the Customs rules: a read-only file every sandbox mounts from the share, and the Customs bullets in Claude's own CLAUDE.md in place of the host access ones (put back when Unbox is removed)
+- feat: Restart to apply update: restarts Claude in the same conversation when its rules changed
+- feat: SSH host access is switched off once in every sandbox where it was on; "Root still trusts this sandbox's SSH key" names the line to delete from root's authorized keys
+
 ### 2026.12.08.38110
 - fix: while host access is on, permission rules, hooks and MCP servers come only from the managed settings (Thanks Carl/@cb53359)
 - feat: a sandbox's SANDBOX_HOST_ACCESS_SETTINGS=all keeps Claude's user and project settings in effect during host access
