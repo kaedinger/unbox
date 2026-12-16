@@ -76,7 +76,8 @@ The user's own commands for this server: `customs list` shows them (from
 name with `key=value` parameters. Each value is checked against its type (a number in a
 range, one of a list, a text, a file in a folder, a path under a prefix) and fills only
 its place in the steps. Some run without asking; the list says which. The output comes
-per step. If you keep declaring the same thing, suggest a custom command to the user.
+per step. Whenever a new custom command would fit, suggest it to the user, once per
+kind of task, not only when you keep declaring the same thing.
 
 ## Batches
 
