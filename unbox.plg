@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
   <!ENTITY name       "unbox">
   <!ENTITY author     "kaedinger">
-  <!ENTITY version   "2026.12.14.54484">
+  <!ENTITY version   "2026.12.16.41522-beta">
   <!ENTITY launch     "Utilities/Unbox">
   <!ENTITY releaseURL "https://github.com/kaedinger/unbox/releases/latest/download">
   <!ENTITY pluginURL  "&releaseURL;/unbox.plg">
@@ -20,7 +20,7 @@
 >
 
 <CHANGES>
-### NEXT
+### 2026.12.16.41522-beta
 - feat: Customs: Claude uses Customs whenever the task needs the server, with no question in the chat first, and suggests custom commands where they fit
 - feat: Customs: Sound plays a chime when a new declaration arrives while the window is visible
 - feat: Backup per sandbox: include secrets, also create a workspace backup, keep the last N backups; archives are named after the sandbox and follow a rename
