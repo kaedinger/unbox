@@ -40,6 +40,7 @@ $edit = [];
 foreach ($boxes as $b) $edit[$b['name']] = [
     'mem' => $b['memory'] ? $memStr($b['memory']) : '', 'memBytes' => $b['memory'],
     'cpus' => $b['cpus'] ? $num($b['cpus']) : '', 'allow' => $b['allow'], 'cont' => $b['continue'], 'running' => $b['running'],
+    'bk' => $b['bk'],
     'dirOk' => unbox_sandbox_dir($b['name'], $b['home'], $b['workspace'], $b['backup']) !== '',
     'share' => unbox_rel(dirname($b['home'], 2)),
 ];
@@ -262,6 +263,11 @@ $js = [
         <span>After a restart:</span>
         <span><?= $b['continue'] ? 'Claude continues the conversation' : 'Claude starts a new conversation' ?></span>
       </div>
+      <div class="ub-line">
+        <span>Backup:</span>
+        <span><?= $b['bk']['secrets'] ? 'the whole home' : 'memory, conversations, settings' ?><?= $b['bk']['workspace'] ? ', workspace' : '' ?>
+          · last <?= (int)$b['bk']['keep'] ?> kept</span>
+      </div>
       <?php if ($b['hostname'] !== $b['name']): ?>
       <div class="ub-line"><span>Remote Control name:</span> <span><?= $h($b['hostname']) ?></span></div>
       <?php endif; ?>
@@ -282,8 +288,10 @@ $js = [
         <div class="ub-help"><?php if ($b['last_file']): ?>
           <span class="ub-path"><?= $h(unbox_rel($b['last_file'])) ?></span><br>
           <?php endif; ?>
-          <?php if ($b['backup']): ?>A daily archive of Claude's memory, conversations and settings (no login, no
-          keys).
+          <?php if ($b['backup']): ?>Daily archives, written by the sandbox itself, so they also hold the files a
+          backup of the share can't read: <?= $b['bk']['secrets'] ? 'the whole home, secrets included, except
+          the tools in <code>~/.local</code>' : 'Claude\'s memory, conversations and settings (no logins, no keys)' ?><?=
+          $b['bk']['workspace'] ? ', and the workspace without dependencies and caches' : '' ?>.
           <?php else: ?>The sandbox has no backup folder, so it writes no backups.<?php endif; ?></div>
       </div>
       <div class="ub-line">
@@ -352,6 +360,22 @@ $js = [
     <div class="ub-help">On: after a restart (Start/Stop, image update, reboot, crash) Claude continues the last
       conversation. Off: a new conversation each time; old ones stay in the history. Running processes end either
       way. If continuing fails, a new one starts.</div>
+  </dd>
+
+  <dt class="ub-has-help" onclick="ubHelp(this)">Backup</dt>
+  <dd>
+    <div class="ub-hint" id="ub-h-keep"></div>
+    <div class="ub-line"><label><input type="checkbox" id="ub-bk-sec"> include secrets</label></div>
+    <div class="ub-line"><label><input type="checkbox" id="ub-bk-ws"> also create workspace backup</label></div>
+    <div class="ub-line">keep the last <input type="text" class="ub-short" id="ub-bk-keep" value="<?= UNBOX_BK_KEEP ?>" autocomplete="off"> backups</div>
+    <div class="ub-help">Daily archives in the sandbox's backup folder, of Claude's memory, conversations and settings.
+      The sandbox writes them itself, so they also hold files a backup of the share can't read.<br>
+      <b>Include secrets</b>: the whole home instead, so also Claude's login, SSH keys, Git and GitHub credentials
+      and any other tokens or passwords stored there. Not included: the tools in <code>~/.local</code>, caches and
+      plugin downloads. Whoever can read the backup folder can read the secrets.<br>
+      <b>Workspace backup</b>: a second archive of the projects, without dependencies, build output and caches.<br>
+      <b>Keep</b>: how many archives of each kind stay, 1 to 9999.<br>
+      Needs a current sandbox image.</div>
   </dd>
 
   <dt>&nbsp;</dt>
@@ -603,10 +627,18 @@ $js = [
   // The form adds a sandbox, or edits EDIT (a sandbox's name) after "Edit…".
   var EDIT = null;
   function allowList() { return $('#ub-allow').val().trim().split(/\s+/).filter(Boolean).join(' '); }
-  // 'none', 'live' (memory/CPUs, nothing restarts) or 'recreate' (name, LAN exceptions, conversation)
+  function backupForm() {
+    return { workspace: $('#ub-bk-ws').prop('checked'), secrets: $('#ub-bk-sec').prop('checked'), keep: +$('#ub-bk-keep').val().trim() };
+  }
+  function setBackupForm(bk) {
+    $('#ub-bk-ws').prop('checked', bk.workspace); $('#ub-bk-sec').prop('checked', bk.secrets); $('#ub-bk-keep').val(bk.keep);
+  }
+  var BK_DEFAULT = { workspace: false, secrets: false, keep: <?= UNBOX_BK_KEEP ?> };
+  // 'none', 'live' (memory/CPUs, nothing restarts) or 'recreate' (name, LAN exceptions, conversation, backups)
   function editKind() {
-    var b = UB.boxes[EDIT];
-    if ($('#ub-name').val().trim() !== EDIT || allowList() !== b.allow || $('#ub-cont').prop('checked') !== b.cont) return 'recreate';
+    var b = UB.boxes[EDIT], bk = backupForm();
+    if ($('#ub-name').val().trim() !== EDIT || allowList() !== b.allow || $('#ub-cont').prop('checked') !== b.cont
+        || bk.workspace !== b.bk.workspace || bk.secrets !== b.bk.secrets || bk.keep !== b.bk.keep) return 'recreate';
     if (memBytes($('#ub-mem').val()) !== b.memBytes || +$('#ub-cpus').val().trim() !== +b.cpus) return 'live';
     return 'none';
   }
@@ -646,6 +678,10 @@ $js = [
     if (bad.length) { hint('allow', 'Not IPv4:port or IPv4/prefix:port: ' + bad.join(' '), 'err'); ok = false; }
     else hint('allow', '');
 
+    if (!/^[1-9][0-9]{0,3}$/.test($('#ub-bk-keep').val().trim())) { hint('keep', 'A number from 1 to 9999.', 'err'); ok = false; }
+    else if ($('#ub-bk-sec').prop('checked')) hint('keep', 'Secrets in the archives: whoever can read the backup folder can read them.', 'warn');
+    else hint('keep', '');
+
     // Editing: say what saving does before it's done.
     if (EDIT) {
       var kind = ok ? editKind() : '', newName = name !== EDIT;
@@ -664,13 +700,14 @@ $js = [
   // "6" means 6g: the unit is added once the field is left (and before saving).
   function memUnit() { var f = $('#ub-mem'), v = f.val().trim(); if (/^[0-9]+(\.[0-9]+)?$/.test(v)) f.val(v + 'g'); }
   $('#ub-mem').on('change', memUnit);
-  $('#ub-name, #ub-mem, #ub-cpus, #ub-allow, #ub-cont').on('input change', validate);
+  $('#ub-name, #ub-mem, #ub-cpus, #ub-allow, #ub-cont, #ub-bk-ws, #ub-bk-sec, #ub-bk-keep').on('input change', validate);
   validate();
 
   window.ubEdit = function (name) {
     var b = UB.boxes[name];
     EDIT = name;
     $('#ub-name').val(name); $('#ub-mem').val(b.mem); $('#ub-cpus').val(b.cpus); $('#ub-allow').val(b.allow); $('#ub-cont').prop('checked', b.cont);
+    setBackupForm(b.bk);
     $('#ub-add-title').text('Edit ' + name.toUpperCase());
     $('#ub-add').val('Save changes'); $('#ub-cancel').prop('hidden', false);
     setSec('add', true);
@@ -704,6 +741,7 @@ $js = [
   window.ubCancel = function () {
     EDIT = null;
     $('#ub-name').val(''); $('#ub-mem').val(UB.memDef); $('#ub-cpus').val('4'); $('#ub-allow').val(''); $('#ub-cont').prop('checked', true);
+    setBackupForm(BK_DEFAULT);
     $('#ub-add-title').text('Add a sandbox');
     $('#ub-add').val('Add sandbox'); $('#ub-cancel').prop('hidden', true);
     hint('save', '');
@@ -714,7 +752,9 @@ $js = [
     memUnit();
     var data = { name: $('#ub-name').val().trim(), allow: allowList(),
                  memory: $('#ub-mem').val().trim(), cpus: $('#ub-cpus').val().trim(),
-                 continue: $('#ub-cont').prop('checked') ? '1' : '0' };
+                 continue: $('#ub-cont').prop('checked') ? '1' : '0',
+                 backup_ws: $('#ub-bk-ws').prop('checked') ? '1' : '0', backup_secrets: $('#ub-bk-sec').prop('checked') ? '1' : '0',
+                 backup_keep: $('#ub-bk-keep').val().trim() };
     if (!EDIT) {
       $('#ub-add').val('Adding…');
       // prepared here; scripts/unbox_add pulls the image, creates and starts it in Unraid's Docker dialog
@@ -727,8 +767,7 @@ $js = [
     var old = EDIT, box = UB.boxes[old];
     var go = function () {
       $('#ub-add').val('Saving…');
-      post({ action: 'edit', name: old, new: data.name, allow: data.allow, memory: data.memory, cpus: data.cpus,
-             continue: data.continue }, function (r) {
+      post($.extend({}, data, { action: 'edit', name: old, new: data.name }), function (r) {
         $('#ub-add').val('Save changes');
         if (!r.ok) return say('Not changed', r.message, false);
         if (data.name !== old) {   // the details' open/closed state moves with the name

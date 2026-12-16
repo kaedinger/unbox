@@ -1,5 +1,8 @@
 ## Unbox - A Sandboxed Claude Code for Unraid
 
+![Beta](https://raw.githubusercontent.com/kaedinger/unbox-sandbox/main/images/beta.svg) **New on the beta channel: Unbox Customs replaces host access.**
+What changes, and how to try it: [the announcement](https://forums.unraid.net/topic/201489-plugin-unbox-a-sandboxed-claude-code-for-unraid/#findComment-1644131).
+
 Unbox runs Claude Code in containers on your Unraid server, where it works unattended and without permission prompts, while your LAN and your server stay out of its reach. You can have as many of these sandboxes as you like, and when a task needs it, give a single one root access to the server - with every action approved by you (please read [the risks](https://github.com/kaedinger/unbox-sandbox#host-access) first).
 
 This thread covers the plugin and its container image, [unbox-sandbox](https://github.com/kaedinger/unbox-sandbox).
@@ -96,4 +99,4 @@ Then, under *Utilities → Unbox*: set up a share, add a sandbox, click **Instal
 
 Unbox was built so Claude Code could develop my other plugins - [Unspin](https://github.com/kaedinger/unspin) and [Unwake](https://github.com/kaedinger/unwake) among them - unattended, on the server they're for, without being able to touch anything else on it. Unbox itself was designed and written with Claude Code, and tested on my own server.
 
-<sub>Current stable version when this post was written: 2026.12.08.38110</sub>
+<sub>Current stable version when this post was written: 2026.12.14.54484</sub>

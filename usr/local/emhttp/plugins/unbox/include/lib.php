@@ -118,6 +118,57 @@ function unbox_continues($c) {
     return !preg_match('/^([Nn]|0$|[Ff]alse$|[Oo]ff$)/', unbox_env($c, 'SANDBOX_CONTINUE'));
 }
 
+// Backups (the image's sandbox-backup): SANDBOX_BACKUP_WORKSPACE and _SECRETS (on with the
+// same values as there) and _KEEP (1-9999). Unset (older containers) means the image
+// defaults: no workspace, no secrets, 7 kept. Older images ignore them.
+const UNBOX_BK_KEEP      = 7;
+const UNBOX_BK_WS_DESC   = 'yes: also a daily archive of /workspace, without dependencies, build output and caches.';
+const UNBOX_BK_SEC_DESC  = 'yes: the home archive holds the whole home, secrets included (Claude\'s login, SSH keys, Git and GitHub credentials, other tokens); the archives are readable by everyone who can read the backup folder. no: memory, conversations and settings only.';
+const UNBOX_BK_KEEP_DESC = 'How many daily archives of each kind (home, workspace) are kept.';
+
+function unbox_on($v) { return (bool)preg_match('/^([Yy]|1$|[Tt]rue$|[Oo]n$)/', (string)$v); }
+
+function unbox_backup_opts($c) {
+    $k = unbox_env($c, 'SANDBOX_BACKUP_KEEP');
+    return ['workspace' => unbox_on(unbox_env($c, 'SANDBOX_BACKUP_WORKSPACE')),
+            'secrets'   => unbox_on(unbox_env($c, 'SANDBOX_BACKUP_SECRETS')),
+            'keep'      => preg_match('/^[1-9][0-9]{0,3}$/', $k) ? (int)$k : UNBOX_BK_KEEP];
+}
+
+// The backup settings from the form: [settings, ''] or [null, error].
+function unbox_backup_input($workspace, $secrets, $keep) {
+    $keep = trim((string)$keep);
+    if (!preg_match('/^[1-9][0-9]{0,3}$/', $keep)) return [null, 'Backups to keep: a number from 1 to 9999.'];
+    return [['workspace' => $workspace === '1', 'secrets' => $secrets === '1', 'keep' => (int)$keep], ''];
+}
+
+// The template variables for them: Target => [Name, Default, Description, value].
+function unbox_backup_vars($bk) {
+    $bk ??= ['workspace' => false, 'secrets' => false, 'keep' => UNBOX_BK_KEEP];
+    return [
+        'SANDBOX_BACKUP_WORKSPACE' => ['Back up workspace', 'no|yes', UNBOX_BK_WS_DESC, $bk['workspace'] ? 'yes' : 'no'],
+        'SANDBOX_BACKUP_SECRETS'   => ['Back up secrets', 'no|yes', UNBOX_BK_SEC_DESC, $bk['secrets'] ? 'yes' : 'no'],
+        'SANDBOX_BACKUP_KEEP'      => ['Backups to keep', (string)UNBOX_BK_KEEP, UNBOX_BK_KEEP_DESC, (string)$bk['keep']],
+    ];
+}
+
+// A sandbox's archives: home and workspace, named by sandbox (<name>-home-DATE.tar.gz)
+// or, from older images, claude-home-DATE.tar.gz. Path => modification time.
+function unbox_backup_files($dir) {
+    $out = [];
+    foreach (glob("$dir/*.tar.gz") ?: [] as $f)
+        if (preg_match('/-(home|workspace)-\d{4}-\d\d-\d\d\.tar\.gz$/', $f) && is_file($f)) $out[$f] = filemtime($f);
+    return $out;
+}
+
+// A renamed sandbox's archives take its new name, so the image (which names them by
+// hostname) keeps counting them. One that would replace an existing file stays.
+function unbox_backup_rename($dir, $from, $to) {
+    $re = '/^' . preg_quote($from, '/') . '-((home|workspace)-\d{4}-\d\d-\d\d\.tar\.gz)$/';
+    foreach (glob("$dir/*.tar.gz") ?: [] as $f)
+        if (preg_match($re, basename($f), $m) && !file_exists("$dir/$to-$m[1]")) @rename($f, "$dir/$to-$m[1]");
+}
+
 // ---------- discovery ----------
 
 // The Docker tab shows <name>-icon.png from its icon folders. Unraid makes it only for an
@@ -146,8 +197,8 @@ function unbox_sandboxes() {
         unbox_icon_restore($name);
         $backup = unbox_mount($c, '/backup');
         $last = 0; $lastf = '';
-        if ($backup) foreach (glob("$backup/claude-home-*.tar.gz") ?: [] as $f)
-            if (($t = filemtime($f)) > $last) { $last = $t; $lastf = $f; }
+        if ($backup) foreach (unbox_backup_files($backup) as $f => $t)
+            if ($t > $last) { $last = $t; $lastf = $f; }
         $home = unbox_mount($c, '/home/claude');
         $running = !empty($c['State']['Running']);
         // Read from the host side of the home mount: nothing in the sandbox is run.
@@ -167,6 +218,7 @@ function unbox_sandboxes() {
             'last_file' => $lastf,
             'allow'     => unbox_env($c, 'SANDBOX_ALLOW'),
             'continue'  => unbox_continues($c),
+            'bk'        => unbox_backup_opts($c),
             'memory'    => (int)($c['HostConfig']['Memory'] ?? 0),
             'cpus'      => ($c['HostConfig']['NanoCpus'] ?? 0) / 1e9,
             'template'  => is_file(UNBOX_TEMPLATES . "/my-$name.xml"),
@@ -558,11 +610,14 @@ function unbox_rules_mounted($c) {
 
 // ---------- create / remove ----------
 
-function unbox_template_xml($name, $image, $dir, $allow, $memory, $cpus, $cont = true) {
+function unbox_template_xml($name, $image, $dir, $allow, $memory, $cpus, $cont = true, $bk = null) {
     $e = fn($s) => htmlspecialchars((string)$s, ENT_XML1 | ENT_QUOTES);
     $path = fn($label, $target, $desc, $req) =>
         "  <Config Name=\"$label\" Target=\"$target\" Default=\"{$e("$dir/" . strtolower($label))}\" Mode=\"rw\" Description=\"{$e($desc)}\" Type=\"Path\" Display=\"always\" Required=\"$req\" Mask=\"false\">{$e("$dir/" . strtolower($label))}</Config>\n";
     $extra = "--cap-add=NET_ADMIN --hostname=$name --memory=$memory --cpus=$cpus --pids-limit 4096";
+    $backupVars = '';
+    foreach (unbox_backup_vars($bk) as $t => [$label, $default, $desc, $value])
+        $backupVars .= "  <Config Name=\"{$e($label)}\" Target=\"$t\" Default=\"{$e($default)}\" Mode=\"\" Description=\"{$e($desc)}\" Type=\"Variable\" Display=\"always\" Required=\"false\" Mask=\"false\">{$e($value)}</Config>\n";
     $xml = "<?xml version=\"1.0\"?>\n<Container version=\"2\">\n"
         . "  <Name>{$e($name)}</Name>\n"
         . "  <Repository>{$e($image)}</Repository>\n"
@@ -575,9 +630,10 @@ function unbox_template_xml($name, $image, $dir, $allow, $memory, $cpus, $cont =
         . "  <DateInstalled>" . time() . "</DateInstalled>\n  <DonateText/>\n  <DonateLink/>\n  <Requires/>\n"
         . $path('Workspace', '/workspace', 'Projects Claude works on', 'true')
         . $path('Home', '/home/claude', 'Claude Code install, login and settings', 'true')
-        . $path('Backup', '/backup', 'Daily archives of memory, transcripts and settings (no secrets)', 'false')
+        . $path('Backup', '/backup', 'Daily archives of the home and, optionally, the workspace', 'false')
         . "  <Config Name=\"LAN exceptions\" Target=\"SANDBOX_ALLOW\" Default=\"\" Mode=\"\" Description=\"Space-separated host:port (TCP) the sandbox may reach in your LAN\" Type=\"Variable\" Display=\"always\" Required=\"false\" Mask=\"false\">{$e($allow)}</Config>\n"
         . "  <Config Name=\"Continue conversation\" Target=\"SANDBOX_CONTINUE\" Default=\"yes|no\" Mode=\"\" Description=\"{$e(UNBOX_CONT_DESC)}\" Type=\"Variable\" Display=\"always\" Required=\"false\" Mask=\"false\">" . ($cont ? 'yes' : 'no') . "</Config>\n"
+        . $backupVars
         . "  <Config Name=\"Extra blocked ranges\" Target=\"SANDBOX_BLOCK\" Default=\"\" Mode=\"\" Description=\"Additional IPv4 CIDRs to block\" Type=\"Variable\" Display=\"advanced\" Required=\"false\" Mask=\"false\"></Config>\n"
         . "  <Config Name=\"PUID\" Target=\"PUID\" Default=\"99\" Mode=\"\" Description=\"\" Type=\"Variable\" Display=\"advanced\" Required=\"true\" Mask=\"false\">99</Config>\n"
         . "  <Config Name=\"PGID\" Target=\"PGID\" Default=\"100\" Mode=\"\" Description=\"\" Type=\"Variable\" Display=\"advanced\" Required=\"true\" Mask=\"false\">100</Config>\n"
@@ -612,7 +668,7 @@ function unbox_docker_busy() {
 // The marker in UNBOX_PENDING holds its folder until the outcome is settled.
 const UNBOX_PENDING = '/var/run/unbox/pending';
 
-function unbox_create($name, $allow, $memory, $cpus, $cont = true) {
+function unbox_create($name, $allow, $memory, $cpus, $cont = true, $bk = null) {
     unbox_settle_pending();
     $cfg = unbox_cfg();
     $share = $cfg['SHARE'] ?? '';
@@ -636,7 +692,7 @@ function unbox_create($name, $allow, $memory, $cpus, $cont = true) {
     foreach (UNBOX_ICON_DIRS as $d) { @mkdir($d, 0755, true); @copy(UNBOX_ICON, "$d/$name-icon.png"); }
     @mkdir(UNBOX_TEMPLATES, 0755, true);
     unbox_rules_sync();
-    file_put_contents($tmpl, unbox_template_xml($name, $cfg['IMAGE'], $dir, trim($allow), $memory, $cpus, $cont));
+    file_put_contents($tmpl, unbox_template_xml($name, $cfg['IMAGE'], $dir, trim($allow), $memory, $cpus, $cont, $bk));
 
     // the template must make a valid command before the dialog runs it
     [$cmd, $err] = unbox_docker_cmd($tmpl);
@@ -710,7 +766,7 @@ function unbox_docker_cmd($tmpl) {
 
 // The sandbox's template with new values, patched in place so that anything set on
 // the Docker tab stays. $dir: new folder (rename), or null to keep the paths.
-function unbox_patch_template($xml, $name, $dir, $allow, $memory, $cpus, $cont) {
+function unbox_patch_template($xml, $name, $dir, $allow, $memory, $cpus, $cont, $bk) {
     $d = new DOMDocument();
     if (!@$d->loadXML($xml)) return null;
     $x = new DOMXPath($d);
@@ -742,6 +798,7 @@ function unbox_patch_template($xml, $name, $dir, $allow, $memory, $cpus, $cont) 
     };
     $var('SANDBOX_ALLOW', 'LAN exceptions', '', 'Space-separated host:port (TCP) the sandbox may reach in your LAN', $allow);
     $var('SANDBOX_CONTINUE', 'Continue conversation', 'yes|no', UNBOX_CONT_DESC, $cont ? 'yes' : 'no');
+    foreach (unbox_backup_vars($bk) as $t => [$label, $default, $desc, $value]) $var($t, $label, $default, $desc, $value);
     if ($dir !== null)
         foreach (['/home/claude' => 'home', '/workspace' => 'workspace', '/backup' => 'backup'] as $t => $sub)
             foreach ($x->query("/Container/Config[@Type=\"Path\"][@Target=\"$t\"]") as $n) {
@@ -753,25 +810,25 @@ function unbox_patch_template($xml, $name, $dir, $allow, $memory, $cpus, $cont) 
 }
 
 // What an edit would do, for the page: 'none', 'live' (memory/CPUs via docker
-// update) or 'recreate' (name, LAN exceptions, conversation: the container is made anew).
-function unbox_edit_kind($c, $new, $allow, $memory, $cpus, $cont) {
+// update) or 'recreate' (name, LAN exceptions, conversation, backups: the container is made anew).
+function unbox_edit_kind($c, $new, $allow, $memory, $cpus, $cont, $bk) {
     $allow = implode(' ', preg_split('/\s+/', trim($allow), -1, PREG_SPLIT_NO_EMPTY));
     if ($new !== ltrim($c['Name'] ?? '', '/') || $allow !== unbox_env($c, 'SANDBOX_ALLOW')
-        || $cont !== unbox_continues($c)) return 'recreate';
+        || $cont !== unbox_continues($c) || $bk != unbox_backup_opts($c)) return 'recreate';
     $mem = unbox_parse_mem($memory);
     $nano = (int)round((float)$cpus * 1e9);
     if ($mem !== (int)($c['HostConfig']['Memory'] ?? 0) || $nano !== (int)($c['HostConfig']['NanoCpus'] ?? 0)) return 'live';
     return 'none';
 }
 
-function unbox_edit($old, $new, $allow, $memory, $cpus, $cont) {
+function unbox_edit($old, $new, $allow, $memory, $cpus, $cont, $bk) {
     $c = unbox_inspect($old);
     if (!$c || !unbox_is_sandbox($c)) return [false, "$old is not a sandbox."];
     if (!unbox_valid_name($new)) return [false, 'Name: letters, digits, "-", "_" and "." only, starting with a letter or digit.'];
     if (($err = unbox_check_input($memory, $cpus, $allow)) !== '') return [false, $err];
     $allow = implode(' ', preg_split('/\s+/', trim($allow), -1, PREG_SPLIT_NO_EMPTY));
     $memory = strtolower($memory);
-    $kind = unbox_edit_kind($c, $new, $allow, $memory, $cpus, $cont);
+    $kind = unbox_edit_kind($c, $new, $allow, $memory, $cpus, $cont, $bk);
     if ($kind === 'none') return [true, 'Nothing changed.'];
     unbox_rules_sync();   // the template gets the rules entry only while the file exists
     $tmpl = UNBOX_TEMPLATES . "/my-$old.xml";
@@ -782,7 +839,7 @@ function unbox_edit($old, $new, $allow, $memory, $cpus, $cont) {
         [$rc, $out] = unbox_sh('docker update --memory ' . escapeshellarg($memory) . ' --cpus ' . escapeshellarg($cpus)
                                . ' ' . escapeshellarg($old));
         if ($rc !== 0) return [false, "Changing the limits failed:\n$out"];
-        if ($oldxml !== null && ($xml = unbox_patch_template($oldxml, $old, null, $allow, $memory, $cpus, $cont)) !== null)
+        if ($oldxml !== null && ($xml = unbox_patch_template($oldxml, $old, null, $allow, $memory, $cpus, $cont, $bk)) !== null)
             file_put_contents($tmpl, $xml);
         return [true, "$old's limits changed; nothing was restarted."];
     }
@@ -801,12 +858,12 @@ function unbox_edit($old, $new, $allow, $memory, $cpus, $cont) {
         if (file_exists($newdir)) return [false, unbox_rel($newdir) . ' already exists.'];
     }
     if ($oldxml !== null) {
-        $xml = unbox_patch_template($oldxml, $new, $rename ? $newdir : null, $allow, $memory, $cpus, $cont);
+        $xml = unbox_patch_template($oldxml, $new, $rename ? $newdir : null, $allow, $memory, $cpus, $cont, $bk);
         if ($xml === null) return [false, "Can't read the Docker template my-$old.xml."];
     } else {
         // Made without Unbox (e.g. by a script): from now on it gets a template.
         if ($dir === '') return [false, "$old has no Docker template and its folders aren't in one folder of its own, so it can't be recreated."];
-        $xml = unbox_template_xml($new, $c['Config']['Image'] ?? '', $newdir, $allow, $memory, $cpus, $cont);
+        $xml = unbox_template_xml($new, $c['Config']['Image'] ?? '', $newdir, $allow, $memory, $cpus, $cont, $bk);
     }
     // A restart policy (scripted container) becomes Unraid's autostart.
     $policy = $c['HostConfig']['RestartPolicy']['Name'] ?? '';
@@ -835,13 +892,18 @@ function unbox_edit($old, $new, $allow, $memory, $cpus, $cont) {
     }
     $back = function ($why) use ($old, $aside, $running, $restore, $rename, $dir, $newdir, $new) {
         unbox_sh('docker rm -f ' . escapeshellarg($new));
-        if ($rename && is_dir($newdir) && !file_exists($dir)) @rename($newdir, $dir);
+        if ($rename && is_dir($newdir) && !file_exists($dir)) {
+            unbox_backup_rename("$newdir/backup", $new, $old);
+            @rename($newdir, $dir);
+        }
         unbox_sh('docker rename ' . escapeshellarg($aside) . ' ' . escapeshellarg($old));
         $restore();
         if ($running) unbox_sh('docker start ' . escapeshellarg($old));
         return [false, "$why\n$old is unchanged."];
     };
     if ($rename && !@rename($dir, $newdir)) return $back('Renaming the folder ' . unbox_rel($dir) . ' failed.');
+    // before the new container's first backup, which would otherwise start a new count
+    if ($rename) unbox_backup_rename("$newdir/backup", $old, $new);
     [$rc, $out] = unbox_sh($cmd);
     if ($rc !== 0) return $back("Creating the new container failed:\n$out");
     if ($running || $rename) {
