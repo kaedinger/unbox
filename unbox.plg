@@ -20,6 +20,10 @@
 >
 
 <CHANGES>
+### NEXT
+- feat: Customs: Claude uses Customs whenever the task needs the server, with no question in the chat first, and suggests custom commands where they fit
+- feat: Customs: Sound plays a chime when a new declaration arrives while the window is visible
+
 ### 2026.12.14.43637-beta
 - feat: Unbox Customs is host access: Claude declares commands, files to write and files to fetch for the server with `customs`; you approve or refuse each one in the Customs window, and only approved ones run, as root, without a shell. The sandbox's firewall stays closed and Claude stays in bypass mode
 - feat: Customs shows what runs: scripts in full, file changes as a diff, archive and package contents compared with the server, a .plg's download URLs, paths that may hold secrets, characters outside plain ASCII

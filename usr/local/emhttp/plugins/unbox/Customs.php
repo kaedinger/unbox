@@ -25,6 +25,8 @@ header('Referrer-Policy: no-referrer');
 <header>
   <h1>Unbox Customs<span id="cu-name"><?= $ok ? ' - ' . $h($name) : '' ?></span></h1>
   <div id="cu-status"><?= $ok ? 'loading…' : 'No such sandbox.' ?></div>
+  <?php if ($ok): ?><label id="cu-sound" title="A chime when a new declaration arrives while this window is visible."><input
+    type="checkbox" id="cu-sound-on"> Sound</label><span id="cu-sound-note" class="muted" hidden>click once to enable sound</span><?php endif; ?>
   <div id="cu-root">Approved commands run as root on the server</div>
 </header>
 <main>

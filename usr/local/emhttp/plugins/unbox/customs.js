@@ -781,9 +781,49 @@
     });
   }
 
+  // A chime when a new declaration waits (sound off by default). Browsers allow sound only
+  // after a click or key press in this window.
+  var soundOn = false, audio = null, seenPending = null;
+  function chime() {
+    if (!soundOn || !audio || audio.state !== 'running') return;
+    var t = audio.currentTime;
+    [880, 1320].forEach(function (f, n) {
+      var o = audio.createOscillator(), g = audio.createGain(), at = t + n * 0.15;
+      o.type = 'sine';
+      o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.exponentialRampToValueAtTime(0.25, at + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, at + 0.4);
+      o.connect(g);
+      g.connect(audio.destination);
+      o.start(at);
+      o.stop(at + 0.45);
+    });
+  }
+  function soundNote() {
+    document.getElementById('cu-sound-note').hidden = !soundOn || (audio !== null && audio.state === 'running');
+  }
+  function soundUnlock() {
+    if (!soundOn) return Promise.resolve();
+    if (!audio) {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return Promise.resolve();
+      audio = new AC();
+    }
+    soundNote();
+    return (audio.state === 'running' ? Promise.resolve() : audio.resume()).then(soundNote, soundNote);
+  }
+  function newPending(pend) {
+    var ids = {}, fresh = false;
+    pend.forEach(function (i) { ids[i.id] = true; if (seenPending && !seenPending[i.id]) fresh = true; });
+    seenPending = ids;
+    if (fresh) chime();
+  }
+
   // Draws the window from the list; loads nothing.
   function render(d) {
     var pend = d.items.filter(function (i) { return i.state.state === 'pending'; });
+    newPending(pend);
     var done = d.items.filter(function (i) { return i.state.state !== 'pending'; }).reverse();
     var status = document.getElementById('cu-status');
     status.textContent = (d.open ? 'Open' : 'Closed') + ' \u00B7 '
@@ -1150,6 +1190,16 @@
     setHelp(document.getElementById('cu-help').hidden);
   });
   try { setHelp(localStorage.getItem('unbox-customs-help') === '1'); } catch (e) { setHelp(false); }
+  var soundBox = document.getElementById('cu-sound-on');
+  try { soundOn = localStorage.getItem('unbox-customs-sound') === '1'; } catch (e) { soundOn = false; }
+  soundBox.checked = soundOn;
+  soundBox.addEventListener('change', function () {
+    soundOn = soundBox.checked;
+    try { localStorage.setItem('unbox-customs-sound', soundOn ? '1' : '0'); } catch (e) {}
+    soundUnlock().then(function () { soundNote(); chime(); });   // switched on: a chime to hear it
+  });
+  ['pointerdown', 'keydown'].forEach(function (ev) { document.addEventListener(ev, soundUnlock, true); });
+  soundUnlock();
   document.getElementById('cu-always').addEventListener('toggle', loadAlways);
   document.getElementById('cu-history').addEventListener('toggle', function (e) { if (e.target === this) fitStates(); });
   loadCmds();
