@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
   <!ENTITY name       "unbox">
   <!ENTITY author     "kaedinger">
-  <!ENTITY version   "2026.12.14.43637-beta">
+  <!ENTITY version   "2026.12.14.54484">
   <!ENTITY launch     "Utilities/Unbox">
   <!ENTITY releaseURL "https://github.com/kaedinger/unbox/releases/latest/download">
   <!ENTITY pluginURL  "&releaseURL;/unbox.plg">
@@ -22,6 +22,9 @@
 <CHANGES>
 ### NEXT
 - feat: Backup per sandbox: include secrets, also create a workspace backup, keep the last N backups; archives are named after the sandbox and follow a rename
+
+### 2026.12.14.54484
+- fix: Last backup also finds the archives newer sandbox images name by sandbox (NAME-home-DATE.tar.gz, NAME-workspace-DATE.tar.gz)
 
 ### 2026.12.14.43637-beta
 - feat: Unbox Customs is host access: Claude declares commands, files to write and files to fetch for the server with `customs`; you approve or refuse each one in the Customs window, and only approved ones run, as root, without a shell. The sandbox's firewall stays closed and Claude stays in bypass mode
