@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
   <!ENTITY name       "unbox">
   <!ENTITY author     "kaedinger">
-  <!ENTITY version   "2026.12.16.41522-beta">
+  <!ENTITY version   "2026.12.17.52027-beta">
   <!ENTITY launch     "Utilities/Unbox">
   <!ENTITY releaseURL "https://github.com/kaedinger/unbox/releases/latest/download">
   <!ENTITY pluginURL  "&releaseURL;/unbox.plg">
@@ -20,7 +20,7 @@
 >
 
 <CHANGES>
-### NEXT
+### 2026.12.17.52027-beta
 - feat: Claude is logged out: shown with Log in, which shows the sign-in link and takes the code on the Unbox page; a login that ends within 3 days is shown with Log in as well
 - feat: Restart to apply update also appears when Claude Code installed an update
 - fix: Customs "open" in the same green as "running"; the usual gap below Open customs
