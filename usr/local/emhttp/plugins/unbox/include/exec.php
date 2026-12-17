@@ -65,6 +65,18 @@ case 'rcstart':
     $res = unbox_start_rc($name);
     break;
 
+case 'login':        // the sign-in link as the message
+    $res = unbox_login($name);
+    break;
+
+case 'login_code':
+    $res = unbox_login_code($name, $_POST['code'] ?? '');
+    break;
+
+case 'login_cancel':
+    $res = unbox_login_cancel($name);
+    break;
+
 case 'create':
     [$bk, $err] = unbox_backup_input($_POST['backup_ws'] ?? '0', $_POST['backup_secrets'] ?? '0', $_POST['backup_keep'] ?? UNBOX_BK_KEEP);
     $res = $bk === null ? [false, $err]

@@ -83,7 +83,7 @@ $js = [
 #unbox .ub-lbl { cursor: help; user-select: none; }
 #unbox .ub-state { font-weight: bold; }
 #unbox .ub-big, #unbox .ub-state, #unbox .ub-cu > span { font-size: large; }
-#unbox .ub-cu-open { color: #2f855a; font-weight: bold; }
+#unbox .ub-cu-open { color: #3c9a3c; font-weight: bold; }
 #unbox .ub-cu-wait { color: #e22828; font-weight: bold; }
 #unbox .ub-name { font-size: large; text-transform: uppercase; }
 /* wide enough for the longest label, "Install Claude" (Unraid: bold, uppercase, letter-spaced) */
@@ -229,7 +229,7 @@ $js = [
         one waits in the Customs window until you approve or refuse it, and approved ones run as root here. Claude
         stays in bypass mode and gets no other way to the server. <b>Closed</b>: declarations are refused.</div>
     </div>
-    <div class="ub-line">
+    <div class="ub-line ub-as-help">
       <input type="button" class="ub-wide" value="Open customs" onclick="ubCustomsWin('<?=$n?>')">
     </div>
   <?php endif; ?>
@@ -890,7 +890,13 @@ $js = [
       st === 'prompt' ? '<div class="ub-line ub-warn">Claude is waiting for an answer in its terminal</div>'
       : st === 'norc' ? '<div class="ub-line"><span class="ub-warn">Remote Control isn\'t connected</span>'
                       + '<input type="button" class="ub-right ub-btn" value="Restart RC" onclick="ubRcStart(\'' + name + '\')"></div>'
+      : st === 'login' ? loginLine(name, 'Claude is logged out')
+      : /^ends:\d+$/.test(st) ? loginLine(name, 'Claude\'s login expires in ' + st.slice(5) + (st === 'ends:1' ? ' day' : ' days'))
       : '');
+  }
+  function loginLine(name, text) {
+    return '<div class="ub-line"><span class="ub-warn">' + text + '</span>'
+         + '<input type="button" class="ub-right ub-btn" value="Log in" onclick="ubLogin(\'' + name + '\')"></div>';
   }
   $('.ub-claude').each(function () { claudeShow(this, $(this).attr('data-state')); });
   if ($('.ub-claude').length) setInterval(function () {
@@ -907,6 +913,45 @@ $js = [
   window.ubRcStart = function (name) {
     post({ action: 'rcstart', name: name }, function (r) {
       say(r.ok ? 'Remote Control' : 'Remote Control not started', r.message, r.ok, reload);
+    });
+  };
+
+  // Log in: Claude's sign-in link and a field for the code; whatever fails ends in the terminal.
+  // The terminal opens from the OK click: a window opened later is blocked as a pop-up.
+  // Unraid's warning for the external link replaces the dialog (one at a time): while Claude
+  // waits for the code, coming back to this tab, or Log in again, shows it again.
+  var login = null;   // {name, url} while Claude waits for the code
+  function loginTerminal(name, why) {
+    say('Finish the login in the terminal', why + '\nOK opens the terminal.', false, function () { ubAttach(name); });
+  }
+  function loginDialog() {
+    var name = login.name;
+    swal({ title: 'Log in ' + esc(name), type: 'input', html: true, showCancelButton: true, closeOnConfirm: false,
+           confirmButtonText: 'Log in', inputPlaceholder: 'Code',
+           text: '<div class="ub-swal">1. Sign in on <a href="' + esc(login.url) + '" target="_blank" rel="noopener">this page</a>.'
+               + '<br>2. Paste the code it shows.</div>' },
+      function (code) {
+        if (code === false) { login = null; $.post(EXEC, { action: 'login_cancel', name: name, csrf_token: csrf_token }); return; }
+        if (!$.trim(code)) { swal.showInputError('Paste the code from the sign-in page.'); return false; }
+        login = null;
+        post({ action: 'login_code', name: name, code: code }, function (c) {
+          if (c.ok) say('Logged in', c.message, true, reload); else loginTerminal(name, c.message);
+        });
+      });
+  }
+  function loginAgain() {
+    if (login && !document.hidden) setTimeout(function () {
+      if (login && !$('.sweet-alert').is(':visible')) loginDialog();
+    }, 300);
+  }
+  $(window).on('focus', loginAgain);
+  $(document).on('visibilitychange', loginAgain);
+  window.ubLogin = function (name) {
+    if (login && login.name === name) { loginDialog(); return; }
+    post({ action: 'login', name: name }, function (r) {
+      if (!r.ok) { loginTerminal(name, r.message); return; }
+      login = { name: name, url: r.message };
+      loginDialog();
     });
   };
 

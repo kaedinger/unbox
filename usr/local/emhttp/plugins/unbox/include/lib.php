@@ -1045,15 +1045,45 @@ function unbox_finish($name) {
 // Claude's state from its own status file (~/.claude/sessions/<pid>.json, read from the
 // host side of the home mount): the newest one written since the container started.
 //   'prompt'  it waits for an answer before Remote Control is up (e.g. a startup dialog)
+//   'login'   logged out of claude.ai (Remote Control needs the login)
 //   'norc'    running for 30 s or more without Remote Control
+//   'ends:N'  fine, but the login ends in N days (UNBOX_LOGIN_WARN at most)
 //   ''        fine, or not known (not started yet, no file, a Claude Code without them)
+const UNBOX_LOGIN_WARN = 3;
 function unbox_claude_state($c) {
     $best = unbox_claude_session($c);
     if (!$best) return '';
+    // logged out comes first: its own login dialog counts as waiting for an answer
+    $login = unbox_claude_login($c);
+    if ($login && $login['out']) return 'login';
     // a dialog can be open while Remote Control is already connected again
     if (!empty($best['waitingFor'])) return 'prompt';
-    if (!empty($best['bridgeSessionId'])) return '';
-    return time() * 1000 - $best['startedAt'] >= 30000 ? 'norc' : '';
+    if (empty($best['bridgeSessionId']) && time() * 1000 - $best['startedAt'] >= 30000) return 'norc';
+    $days = $login && $login['ends'] ? ($login['ends'] - microtime(true) * 1000) / 86400000 : INF;
+    return $days <= UNBOX_LOGIN_WARN ? 'ends:' . max(1, (int)ceil($days)) : '';
+}
+
+// Remote Control is up and Claude waits for nothing.
+function unbox_claude_fine($state) {
+    return $state === '' || strncmp($state, 'ends:', 5) === 0;
+}
+
+// Claude's claude.ai login from ~/.claude/.credentials.json (host side of the home mount;
+// the tokens themselves aren't used): 'out' logged out, 'ends' when the login ends (ms, 0:
+// not known), 'sum' changes with every new login. null: not known (no file).
+function unbox_claude_login($c) {
+    $home = unbox_mount($c, '/home/claude');
+    $f = "$home/.claude/.credentials.json";
+    if ($home === '' || !is_file($f) || is_link($f) || filesize($f) > 65536) return null;
+    $raw = (string)@file_get_contents($f);
+    $j = json_decode($raw, true);
+    if (!is_array($j)) return null;
+    $o = is_array($j['claudeAiOauth'] ?? null) ? $j['claudeAiOauth'] : [];
+    $now = microtime(true) * 1000;
+    $ends = (int)($o['refreshTokenExpiresAt'] ?? 0);
+    $access = ($o['accessToken'] ?? '') !== '' && ($o['expiresAt'] ?? 0) > $now;
+    $refresh = ($o['refreshToken'] ?? '') !== '' && (!$ends || $ends > $now);
+    return ['out' => !empty($o['loginEnded']) || (!$access && !$refresh), 'ends' => $ends, 'sum' => md5($raw)];
 }
 
 // The running Claude's status file: the newest interactive one started since $since (ms;
@@ -1076,13 +1106,11 @@ function unbox_claude_session($c, $since = null) {
 function unbox_start_rc($name) {
     $c = unbox_inspect($name);
     if (!$c || !unbox_is_sandbox($c) || empty($c['State']['Running'])) return [false, "$name is not running."];
-    if (unbox_claude_state($c) !== 'norc') return [true, 'Remote Control is connected, or Claude is still starting.'];
+    $st = unbox_claude_state($c);
+    if ($st === 'login') return [false, 'Claude is logged out. Log in first.'];
+    if ($st !== 'norc') return [true, 'Remote Control is connected, or Claude is still starting.'];
     $tmux = 'docker exec -u claude ' . escapeshellarg($name) . ' tmux ';
-    [$rc, $out] = unbox_sh($tmux . 'capture-pane -p -t main');
-    // the input line: the last "❯" line on the screen; anything typed after it stays untouched.
-    // Claude puts a no-break space after the "❯", which \s alone doesn't match.
-    $lines = preg_grep('/^❯/u', explode("\n", $out));
-    if ($rc !== 0 || !$lines || !preg_match('/^❯[\s\x{00A0}]*$/u', end($lines)))
+    if (!unbox_input_empty(unbox_screen($name)))
         return [false, "Claude's input line isn't empty. Open the terminal and type /remote-control there."];
     unbox_sh($tmux . 'send-keys -t main -l /remote-control');
     usleep(300000);
@@ -1098,9 +1126,108 @@ function unbox_start_rc($name) {
     }
     for ($i = 0; $i < 30; $i++) {
         usleep(500000);
-        if (unbox_claude_state(unbox_inspect($name) ?: $c) === '') return [true, 'Remote Control is connected.'];
+        if (unbox_claude_fine(unbox_claude_state(unbox_inspect($name) ?: $c))) return [true, 'Remote Control is connected.'];
     }
     return [false, 'Remote Control did not connect within 15 s. Open the terminal to see why.'];
+}
+
+// Claude's terminal screen ('' if it can't be read); $join: wrapped lines as one.
+function unbox_screen($name, $join = false) {
+    [$rc, $out] = unbox_sh('docker exec -u claude ' . escapeshellarg($name) . ' tmux capture-pane -p'
+                           . ($join ? ' -J' : '') . ' -t main');
+    return $rc === 0 ? $out : '';
+}
+
+// Types into Claude's terminal: $text literally, then Enter.
+function unbox_type($name, $text) {
+    $tmux = 'docker exec -u claude ' . escapeshellarg($name) . ' tmux send-keys -t main ';
+    if ($text !== '') { unbox_sh($tmux . '-l ' . escapeshellarg($text)); usleep(300000); }
+    unbox_sh($tmux . 'Enter');
+}
+
+// Claude sits at an empty input line: the last "❯" line on the screen; anything typed after
+// it stays untouched. Claude puts a no-break space after the "❯", which \s alone doesn't match.
+function unbox_input_empty($screen) {
+    $lines = preg_grep('/^❯/u', explode("\n", $screen));
+    return $lines && preg_match('/^❯[\s\x{00A0}]*$/u', end($lines));
+}
+
+// ---------- log in ----------
+// Logs Claude in from the Unbox page: /login typed into its terminal, the sign-in link read
+// from its screen, then the code from the sign-in page typed in. Whatever doesn't go as
+// expected ends with [false, why]; the page then opens the terminal to finish there.
+
+// claude.ai/oauth/authorize?<id> (short), or claude.com/cai/oauth/authorize?<parameters>
+const UNBOX_LOGIN_URL = 'https:\/\/claude\.(?:ai|com\/cai)\/oauth\/authorize\?';
+const UNBOX_URL_CHARS = 'A-Za-z0-9%._~:\/?#&=+\-';
+
+function unbox_login($name) {
+    $c = unbox_inspect($name);
+    if (!$c || !unbox_is_sandbox($c) || empty($c['State']['Running'])) return [false, "$name is not running."];
+    if (!unbox_claude_session($c)) return [false, "Claude isn't running in $name right now."];
+    // a login started before (the page reloaded, or its dialog was closed) still waits
+    $s = unbox_screen($name, true);
+    if (strpos($s, 'Paste code here') !== false && ($url = unbox_login_url($s)) !== '') return [true, $url];
+    if (!unbox_input_empty(unbox_screen($name))) return [false, "Claude's input line isn't empty."];
+    unbox_type($name, '/login');
+    $picked = false;
+    for ($i = 0; $i < 20; $i++) {
+        usleep(500000);
+        $s = unbox_screen($name, true);
+        if (($url = unbox_login_url($s)) !== '') return [true, $url];
+        // the login method: the claude.ai account, only if it's the selected option
+        if (!$picked && preg_match('/^[\s\x{00A0}]*❯[\s\x{00A0}]*1\.[\s\x{00A0}]*Claude account with subscription\b/mu', $s)) {
+            unbox_type($name, '');
+            $picked = true;
+        }
+    }
+    return [false, "Claude didn't show a sign-in link."];
+}
+
+// The sign-in link on the screen; a link wider than the terminal can go on in the next lines.
+function unbox_login_url($screen) {
+    $lines = explode("\n", $screen);
+    $u = '[' . UNBOX_URL_CHARS . ']+';
+    foreach ($lines as $i => $l) {
+        if (!preg_match('/' . UNBOX_LOGIN_URL . "$u/", $l, $m)) continue;
+        $url = $m[0];
+        // only a link that reaches the end of its line (a box border aside) goes on
+        if (preg_match('/' . preg_quote($url, '/') . '[\s│|]*$/u', $l))
+            for ($j = $i + 1; $j < count($lines) && preg_match("/^[\s│|]*($u)[\s│|]*$/u", $lines[$j], $n); $j++) $url .= $n[1];
+        return strlen(substr($url, strpos($url, '?') + 1)) >= 16 ? $url : '';
+    }
+    return '';
+}
+
+function unbox_login_code($name, $code) {
+    $code = trim((string)$code);
+    $c = unbox_inspect($name);
+    if (!$c || !unbox_is_sandbox($c) || empty($c['State']['Running'])) return [false, "$name is not running."];
+    if (strpos(unbox_screen($name, true), 'Paste code here') === false) return [false, "Claude doesn't ask for the code any more."];
+    if (!preg_match('/^[' . UNBOX_URL_CHARS . ']{8,1024}$/', $code)) return [false, "That isn't a sign-in code."];
+    $before = unbox_claude_login($c);
+    unbox_type($name, $code);
+    for ($i = 0; $i < 30; $i++) {
+        usleep(500000);
+        $l = unbox_claude_login($c);
+        if (!$l || $l['out'] || ($before && !$before['out'] && $l['sum'] === $before['sum'])) continue;
+        // Claude saves the login before it shows "Login successful. Press Enter to continue"
+        for ($k = 0; $k < 10; $k++) {
+            if (preg_match('/Login successful.*Enter to continue/is', unbox_screen($name, true))) { unbox_type($name, ''); break; }
+            usleep(500000);
+        }
+        return [true, 'Claude is logged in.'];
+    }
+    return [false, 'Claude is still logged out.'];
+}
+
+// The page's login dialog was cancelled: close Claude's login dialog too.
+function unbox_login_cancel($name) {
+    $c = unbox_inspect($name);
+    if (!$c || !unbox_is_sandbox($c) || empty($c['State']['Running'])) return [false, "$name is not running."];
+    if (strpos(unbox_screen($name, true), 'Paste code here') !== false)
+        unbox_sh('docker exec -u claude ' . escapeshellarg($name) . ' tmux send-keys -t main Escape');
+    return [true, ''];
 }
 
 // The newest Remote Control session link Claude printed in its tmux window.
@@ -1262,10 +1389,36 @@ function unbox_apply_note($name, $what) {
 
 // What the running Claude hasn't loaded yet, oldest first; [] while Claude isn't running.
 function unbox_apply_waiting($name) {
+    if (!($c = unbox_inspect($name)) || !($s = unbox_claude_session($c))) return [];
+    unbox_claude_update($name, $c, $s);
     $j = json_decode((string)@file_get_contents(UNBOX_APPLY . "/$name.json"), true);
-    if (!$j || !($c = unbox_inspect($name)) || !($s = unbox_claude_session($c))) return [];
+    if (!$j) return [];
     asort($j);
     return array_keys(array_filter($j, fn($t) => $t > ($s['startedAt'] ?? PHP_INT_MAX)));
+}
+
+// A Claude Code update: a newer version than the running one in ~/.local/share/claude/versions
+// (host side), and Claude says on its screen that it's installed. The screen is read only
+// while such a version is there and until it says so; that's then noted like the rest.
+function unbox_claude_update($name, $c, $s) {
+    $home = unbox_mount($c, '/home/claude');
+    $run = (string)($s['version'] ?? '');
+    if ($home === '' || $run === '') return;
+    $new = $run;
+    foreach (glob("$home/.local/share/claude/versions/*") ?: [] as $d) {
+        $v = basename($d);
+        if (preg_match('/^\d+(\.\d+)+$/', $v) && version_compare($v, $new, '>')) $new = $v;
+    }
+    if ($new === $run) return;
+    $what = "Claude Code $new";
+    $j = json_decode((string)@file_get_contents(UNBOX_APPLY . "/$name.json"), true) ?: [];
+    if (($j[$what] ?? 0) > ($s['startedAt'] ?? PHP_INT_MAX)) return;
+    if (!preg_match('/Update installed|Restart to update/i', unbox_screen($name))) return;
+    // an older Claude Code version noted before is loaded or left behind: drop it
+    foreach (array_keys($j) as $k) if (strncmp($k, 'Claude Code ', 12) === 0) unset($j[$k]);
+    @mkdir(UNBOX_APPLY, 0700, true);
+    file_put_contents(UNBOX_APPLY . "/$name.json", json_encode($j));
+    unbox_apply_note($name, $what);
 }
 
 // Restarts Claude in the conversation it's in, so it loads what's waiting. $force: also

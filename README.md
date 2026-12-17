@@ -84,9 +84,9 @@ Host access isn't switched back on.
 - **Open terminal** - Claude's own terminal in a window, e.g. for `/resume`
 - **Conversation switch** - a list per sandbox: choose a conversation and Claude restarts in it, so Remote Control follows
 - **Update all** sandboxes to the newest image
-- **Claude warnings** - when Claude waits for an answer in its terminal, or Remote Control isn't connected (with **Restart RC**)
+- **Claude warnings** - when Claude waits for an answer in its terminal, or Remote Control isn't connected (with **Restart RC**), or Claude is logged out or its login ends within 3 days (with **Log in**: sign-in link and code on the Unbox page)
 - **Unbox Customs** - Claude declares commands and files for the server; you approve or refuse each one, and only approved ones run. Custom commands, approval for good, batches, notifications
-- **Restart to apply update** - when Claude's rules changed while it runs, it restarts in the same conversation
+- **Restart to apply update** - when Claude's rules changed while it runs, or a Claude Code update is installed, it restarts in the same conversation
 - **Edit** - memory and CPUs change live; name, LAN exceptions and the conversation setting recreate the container with the same folders. A sandbox is renamed with its folder
 - **Continues after restarts** - optional: after Start/Stop, an image update or a reboot, Claude picks up the last conversation
 - **Autostart** - the same switch as on the Docker tab
