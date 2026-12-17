@@ -1,0 +1,159 @@
+<?xml version='1.0' standalone='yes'?>
+<!DOCTYPE PLUGIN [
+  <!ENTITY name       "unbox">
+  <!ENTITY author     "kaedinger">
+  <!ENTITY version   "2026.12.17.52027-beta">
+  <!ENTITY launch     "Utilities/Unbox">
+  <!ENTITY releaseURL "https://github.com/kaedinger/unbox/releases/latest/download">
+  <!ENTITY pluginURL  "https://raw.githubusercontent.com/kaedinger/unbox/channel/unbox.plg">
+]>
+
+<PLUGIN
+  name="&name;"
+  author="&author;"
+  version="&version;"
+  launch="&launch;"
+  pluginURL="&pluginURL;"
+  icon="cubes"
+  min="7.2.0"
+  description="Sandboxed Claude Code containers: create, remove and manage several sandboxes, each firewalled against your LAN. Host access through Unbox Customs: Claude declares commands and files for the server, and only what you approve runs. All from Utilities > Unbox."
+>
+
+<CHANGES>
+### 2026.12.17.52027-beta
+- feat: Claude is logged out: shown with Log in, which shows the sign-in link and takes the code on the Unbox page; a login that ends within 3 days is shown with Log in as well
+- feat: Restart to apply update also appears when Claude Code installed an update
+- fix: Customs "open" in the same green as "running"; the usual gap below Open customs
+
+### 2026.12.16.41522-beta
+- feat: Customs: Claude uses Customs whenever the task needs the server, with no question in the chat first, and suggests custom commands where they fit
+- feat: Customs: Sound plays a chime when a new declaration arrives while the window is visible
+- feat: Backup per sandbox: include secrets, also create a workspace backup, keep the last N backups; archives are named after the sandbox and follow a rename
+
+### 2026.12.14.54484
+- fix: Last backup also finds the archives newer sandbox images name by sandbox (NAME-home-DATE.tar.gz, NAME-workspace-DATE.tar.gz)
+
+### 2026.12.14.43637-beta
+- feat: Unbox Customs is host access: Claude declares commands, files to write and files to fetch for the server with `customs`; you approve or refuse each one in the Customs window, and only approved ones run, as root, without a shell. The sandbox's firewall stays closed and Claude stays in bypass mode
+- feat: Customs shows what runs: scripts in full, file changes as a diff, archive and package contents compared with the server, a .plg's download URLs, paths that may hold secrets, characters outside plain ASCII
+- feat: Customs: custom commands with checked parameters in an editor with help, approval for good, batches, notifications, a log in /var/log/unbox-customs.log
+- feat: Allow/Deny and Open customs per sandbox; Customs is closed by default and after a reboot
+- feat: the Customs rules: a read-only file every sandbox mounts from the share, and the Customs bullets in Claude's own CLAUDE.md in place of the host access ones (put back when Unbox is removed)
+- feat: Restart to apply update: restarts Claude in the same conversation when its rules changed
+- feat: SSH host access is switched off once in every sandbox where it was on; "Root still trusts this sandbox's SSH key" names the line to delete from root's authorized keys
+
+### 2026.12.08.38110
+- fix: while host access is on, permission rules, hooks and MCP servers come only from the managed settings (Thanks Carl/@cb53359)
+- feat: a sandbox's SANDBOX_HOST_ACCESS_SETTINGS=all keeps Claude's user and project settings in effect during host access
+
+### 2026.12.07.34736
+- fix: the channel switch confirmation shows the release version as plain text
+
+### 2026.12.06.46279
+- feat: Conversation switch: a list per sandbox; choosing a conversation restarts Claude in it, so Remote Control follows
+- feat: Update all: updates all sandboxes to the newest image
+- fix: host access runs the plugin's own host-access.sh, never one from an image
+
+### 2026.12.02.45967-beta
+- feat: Update all (Settings): updates every sandbox that has a newer image, in Unraid's Docker dialog, also those the Docker tab shows as up to date
+
+### 2026.12.02.43717-beta
+- feat: Conversation switch: a list per sandbox above the Open buttons; choosing a conversation restarts Claude in it, so Remote Control follows (needs sandbox image 2026.12.02.43096)
+
+### 2026.11.30.81297-beta
+- doc: update
+
+### 2026.11.30.77609
+- Public release
+
+### 2026.11.30.47606-beta
+- fix: a sandbox brought back on the Docker tab gets its icon there again
+
+### 2026.11.30.46364-beta
+- feat: settings or adding a sandbox download the image using Unraid's Docker dialog and creates the container
+- feat: a sandbox shows when Claude waits for an answer in its terminal, and when RC isn't connected, with a start button
+- fix: Install Claude sets Claude Code's renderer setting (tui), so its fullscreen offer can't hold Claude at a restart
+- feat: the Claude warnings in a sandbox row update every 15 s
+- feat: Restart RC confirms Claude's "Enable Remote Control" question itself
+
+### 2026.11.28.78279-beta
+- Initial release: Unbox creates and manages sandboxed Claude Code containers (unbox-sandbox image): share setup, add, edit, rename and remove sandboxes, start/stop, autostart, Install Claude, Open terminal, Open Remote Control, continue the conversation after restarts, host access per sandbox with its SSH key, last backup, stable/beta channel switch
+</CHANGES>
+
+<!--
+  ============================================================
+  Install/upgrade the plugin package (TXZ archive)
+  ============================================================
+-->
+<FILE Name="/boot/config/plugins/&name;/&name;.txz">
+<URL>https://github.com/kaedinger/unbox/releases/download/&version;/&name;-&version;-x86_64-1.txz</URL>
+<SHA256>e27d61e9122bd02855f6ce36f1fe86169864778c6ad691cb3456fb3eeb06874f</SHA256>
+</FILE>
+
+<FILE Run="/bin/bash">
+<INLINE>
+echo "                                 ##                    "
+echo "                             ##########                "
+echo "                          ################             "
+echo "                         ##################            "
+echo "                        ############     ##            "
+echo "                        #########        ##            "
+echo "                        #########        ##            "
+echo "                        #########        ##            "
+echo "                      ###########     ########         "
+echo "                   ##############################      "
+echo "                 #################################     "
+echo "                 ############    ############    ##    " 
+echo "                 #########       ########        ##    "
+echo "                 ########        ########        ##    "
+echo "                 ########        ########        ##    "
+echo "                 ########      ##########      ###     "
+echo "                    #####  #####    #####  ####        "
+echo "                       #####           #####           "
+echo "                                                       "
+echo "                                                       "
+echo "              #########################################"
+VER="&version;"
+LEFT="  U N B O X  "
+RIGHT="v${VER}  "
+PAD=$(( 39 - ${#LEFT} - ${#RIGHT} ))
+printf "              #%s%${PAD}s%s#\n" "$LEFT" "" "$RIGHT"
+echo "              #########################################"
+echo ""
+removepkg &name; 2>/dev/null
+installpkg /boot/config/plugins/&name;/&name;.txz
+</INLINE>
+</FILE>
+
+<!--
+  =====================================================
+  Post-install
+  =====================================================
+-->
+<FILE Run="/bin/bash">
+<INLINE>
+mkdir -p /boot/config/plugins/unbox
+# the Customs rules every sandbox mounts read-only (.unbox in the share), and in Claude's own CLAUDE.md in place of the
+# host access bullets (at boot Docker isn't up yet: the page does it)
+php -r 'require "/usr/local/emhttp/plugins/unbox/include/customs.php"; $b = unbox_sandboxes(); unbox_rules_sync(); unbox_rules_templates($b); customs_ha_swap($b);'
+echo "Unbox plugin installed successfully."
+</INLINE>
+</FILE>
+
+<!--
+  ===============================================
+  Removal: sandboxes (containers, templates, data) and settings stay
+  ===============================================
+-->
+<FILE Run="/bin/bash" Method="remove">
+<INLINE>
+# Customs closed; the rules files say Unbox is gone (sandboxes mount them until recreated), templates lose the mount,
+# Claude's own CLAUDE.md gets its host access bullets back
+php -r 'require "/usr/local/emhttp/plugins/unbox/include/customs.php"; customs_close_all(); unbox_rules_remove(); customs_ha_restore(unbox_sandboxes());'
+removepkg &name;
+rm -rf /var/run/unbox /tmp/unbox-customs /tmp/unbox-ha-off /tmp/plugins/unbox-stable.txt /tmp/plugins/unbox-beta.txt
+echo "Unbox plugin removed. Sandboxes and their data are untouched; config preserved at /boot/config/plugins/unbox/"
+</INLINE>
+</FILE>
+
+</PLUGIN>
