@@ -10,6 +10,7 @@ $cfg    = unbox_cfg();
 $img    = unbox_image_info();
 $share  = $cfg['SHARE'] ?? '';
 $convOn = ($cfg['CONVERSATIONS'] ?? '1') === '1';
+$cuAlong = ($cfg['CUSTOMS_ALONG'] ?? '0') === '1';
 $convLine = in_array($cfg['CONV_LINE'] ?? '', ['last', 'first', 'reply'], true) ? $cfg['CONV_LINE'] : 'last';
 $ready  = $share !== '' && is_dir("/mnt/user/$share");
 $shares = unbox_shares();
@@ -59,6 +60,7 @@ $js = [
     'ready'     => $ready,
     'image'     => $img['present'],
     'convLine'  => $convLine,
+    'cuAlong'   => $cuAlong,
     'outdated'  => array_values($outdated),
 ];
 ?>
@@ -74,7 +76,15 @@ $js = [
 #unbox .ub-line input.ub-short { flex: 0 0 6em; width: 6em; }
 #unbox .ub-right { margin-left: auto !important; }
 #unbox input.ub-wide { flex: 1 1 100%; width: 100%; }
-#unbox input.ub-half { flex: 1 1 0; min-width: 0; }
+/* equal thirds, but never narrower than the label ("Remote Control") */
+#unbox input.ub-third { flex: 1 1 0; min-width: fit-content; }
+/* the most used buttons, inverted: filled with the button's color, text in the page's color;
+   black and white draw the button with a gradient, so the fill is that gradient;
+   on hover as every Unraid button. Dark text on the fill looks thinner, and the font has no
+   weight above bold: a sharp shadow in the text's color, half a pixel to the right, makes it heavier. */
+#unbox input.ub-inv { color: var(--background-color); background: var(--button-text-color); text-shadow: .5px 0 0; }
+.Theme--black #unbox input.ub-inv, .Theme--white #unbox input.ub-inv { background: var(--hover-button-background); }
+#unbox input.ub-inv:hover { color: var(--hover-button-text-color); background: var(--hover-button-background); }
 /* a line without help between lines with help: their closed help still adds the 4px row-gap
    below them (a flex row can't be shorter than 0), so this one gets it too */
 #unbox .ub-line.ub-as-help { margin-bottom: 10px; }
@@ -221,28 +231,32 @@ $js = [
     <?php $cu = customs_status($b['name']); ?>
     <div class="ub-line ub-cu">
       <span class="ub-lbl" onclick="ubHelp(this)">Customs:</span>
-      <span data-name="<?=$n?>" class="ub-cu-state <?= $cu['pending'] ? 'ub-cu-wait' : ($cu['open'] ? 'ub-cu-open' : '') ?>"><?=
+      <span data-name="<?=$n?>" data-open="<?= $cu['open'] ? '1' : '0' ?>" class="ub-cu-state <?= $cu['pending'] ? 'ub-cu-wait' : ($cu['open'] ? 'ub-cu-open' : '') ?>"><?=
         $cu['pending'] ? $cu['pending'] . ' to declare' : ($cu['open'] ? 'open' : 'closed') ?></span>
-      <input type="button" class="ub-right ub-btn" value="<?= $cu['open'] ? 'Deny' : 'Allow' ?>"
+      <input type="button" class="ub-right ub-btn" value="<?= $cu['open'] ? 'Close' : 'Open' ?>"
         onclick="ubCustoms('<?=$n?>', '<?= $cu['open'] ? 'close' : 'open' ?>')">
       <div class="ub-help"><b>Open</b>: Claude can declare commands for this server with <code>customs</code>; each
         one waits in the Customs window until you approve or refuse it, and approved ones run as root here. Claude
         stays in bypass mode and gets no other way to the server. <b>Closed</b>: declarations are refused.</div>
     </div>
-    <div class="ub-line ub-as-help">
-      <input type="button" class="ub-wide" value="Open customs" onclick="ubCustomsWin('<?=$n?>')">
-    </div>
   <?php endif; ?>
 
-  <?php if ($b['running'] && $b['installed'] && !$b['needs_restart']): ?>
+  <?php $claudeOk = $b['running'] && $b['installed'] && !$b['needs_restart']; ?>
+  <?php if ($claudeOk): ?>
     <div class="ub-claude" data-name="<?=$n?>" data-state="<?=$h($b['claude'])?>"></div>
     <?php if ($convOn): ?>
     <div class="ub-conv" data-name="<?=$n?>" hidden></div>
     <?php endif; ?>
+  <?php endif; ?>
+  <?php if ($b['running']): ?>
     <div class="ub-line">
-      <input type="button" class="ub-half" value="Open terminal" onclick="ubAttach('<?=$n?>')"
+      <?php if ($claudeOk): ?>
+      <input type="button" class="ub-third ub-inv" value="Terminal" onclick="ubAttach('<?=$n?>')"
         title="Claude's terminal in a window, e.g. for /resume. Closing the window detaches; Ctrl-C or /exit stops Claude.">
-      <input type="button" class="ub-half" value="Open Remote Control" onclick="ubRemote('<?=$n?>')">
+      <input type="button" class="ub-third ub-inv" value="Remote Control" onclick="ubRemote('<?=$n?>')">
+      <?php endif; ?>
+      <input type="button" class="ub-third" value="Customs" onclick="ubCustomsWin('<?=$n?>')"
+        title="Declarations to decide, the decided ones and the custom commands, in a window">
     </div>
   <?php endif; ?>
 
@@ -464,6 +478,12 @@ $js = [
     <div class="ub-help">The line under each conversation's title. Commands like <code>/compact</code> don't count as prompts.</div>
   </dd>
   <?php endif; ?>
+  <dt class="ub-has-help" onclick="ubHelp(this)">Customs window auto-open</dt>
+  <dd>
+    <div class="ub-line"><span class="ub-switch"><input type="checkbox" id="ub-cu-along" <?= $cuAlong ? 'checked' : '' ?>></span></div>
+    <div class="ub-help">Terminal and Remote Control also open the sandbox's Customs window, if Customs is open and
+      the window isn't. Needs pop-ups allowed for this page.</div>
+  </dd>
 </dl>
 </div>
 
@@ -876,6 +896,7 @@ $js = [
 
   window.ubAttach = function (name) {
     var w = window.open('', 'unbox-' + name + '-claude', 'width=1100,height=760');
+    if (w) customsAlong(name);   // after the terminal: it gets the click's pop-up, and the focus below
     post({ action: 'attach', name: name }, function (r) {
       if (!r.ok) { if (w) w.close(); say('Can\'t open the terminal', r.message, false); return; }
       if (!w) { say('Pop-up blocked', 'Allow pop-ups for this page and try again.', false); return; }
@@ -957,9 +978,10 @@ $js = [
 
   window.ubRemote = function (name) {
     var w = window.open('about:blank', '_blank');
+    if (w) customsAlong(name);
     post({ action: 'rc', name: name }, function (r) {
       var url = r.ok && /^https:\/\/claude\.ai\/code\//.test(r.message) ? r.message : 'https://claude.ai/code';
-      if (w) w.location = url; else window.open(url, '_blank');
+      if (w) { w.location = url; w.focus(); } else window.open(url, '_blank');
     });
   };
 
@@ -999,18 +1021,30 @@ $js = [
   };
 
   // ---------- Customs ----------
+  function customsUrl(name) { return '/plugins/unbox/Customs.php?name=' + encodeURIComponent(name); }
   window.ubCustomsWin = function (name) {
-    var w = window.open('/plugins/unbox/Customs.php?name=' + encodeURIComponent(name), 'unbox-customs-' + name,
-                        'width=1100,height=800');
+    var w = window.open(customsUrl(name), 'unbox-customs-' + name, 'width=1100,height=800');
     if (!w) say('Pop-up blocked', 'Allow pop-ups for this page and try again.', false); else w.focus();
   };
+  // Settings › Customs window auto-open: Terminal and Remote Control also open the Customs window, if
+  // Customs is open and the window isn't (an open one is found by its name and left as it is).
+  // A second window from one click needs pop-ups allowed for this page.
+  function customsAlong(name) {
+    if (!UB.cuAlong) return;
+    var st = $('.ub-cu-state').filter(function () { return $(this).attr('data-name') === name; });
+    if (st.attr('data-open') !== '1') return;
+    var w = window.open('', 'unbox-customs-' + name, 'width=1100,height=800');
+    if (!w) say('Customs window blocked', 'Allow pop-ups for this page to open the Customs window too.', false);
+    else if (w.location.href === 'about:blank') w.location = customsUrl(name);
+  }
   // opening also opens the window: on the click itself, or pop-up blockers stop it
   // the "N to declare" next to each Customs line, kept current
   function customsShow(r) {
     $('.ub-cu-state').each(function () {
       var s = r.status[$(this).attr('data-name')];
       if (!s) return;
-      $(this).text(s.pending ? s.pending + ' to declare' : s.open ? 'open' : 'closed')
+      $(this).attr('data-open', s.open ? '1' : '0')
+        .text(s.pending ? s.pending + ' to declare' : s.open ? 'open' : 'closed')
         .toggleClass('ub-cu-wait', s.pending > 0).toggleClass('ub-cu-open', s.open && !s.pending);
     });
   }
@@ -1024,7 +1058,7 @@ $js = [
     var w = act === 'open' ? window.open('', 'unbox-customs-' + name, 'width=1100,height=800') : null;
     post({ action: 'customs', name: name, do: act }, function (r) {
       if (!r.ok) { if (w) w.close(); return say('Customs', r.message, false, reload); }
-      if (w) w.location = '/plugins/unbox/Customs.php?name=' + encodeURIComponent(name);
+      if (w) w.location = customsUrl(name);
       reload();
     });
   };
@@ -1034,6 +1068,11 @@ $js = [
   if ($.fn.switchButton) $('#ub-convs').switchButton({ labels_placement: 'right', on_label: 'On', off_label: 'Off' });
   $('#ub-convs').on('change', function () {
     $.post(EXEC, { action: 'convs_on', on: this.checked ? '1' : '0', csrf_token: csrf_token }, null, 'json').always(reload);
+  });
+  if ($.fn.switchButton) $('#ub-cu-along').switchButton({ labels_placement: 'right', on_label: 'On', off_label: 'Off' });
+  $('#ub-cu-along').on('change', function () {
+    UB.cuAlong = this.checked;
+    $.post(EXEC, { action: 'customs_along', on: this.checked ? '1' : '0', csrf_token: csrf_token }, null, 'json');
   });
   $('#ub-conv-line').on('change', function () {
     UB.convLine = this.value;

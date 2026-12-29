@@ -45,6 +45,13 @@ case 'convs_line':
     $res = [true, ''];
     break;
 
+case 'customs_along':
+    $cfg = unbox_cfg();
+    $cfg['CUSTOMS_ALONG'] = ($_POST['on'] ?? '') === '1' ? '1' : '0';
+    unbox_save_cfg($cfg);
+    $res = [true, ''];
+    break;
+
 case 'terminal':
     $res = unbox_terminal($name);
     break;
