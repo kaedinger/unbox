@@ -3,6 +3,9 @@
 
 require_once __DIR__ . '/include/lib.php';
 require_once __DIR__ . '/include/customs.php';
+require_once __DIR__ . '/include/customtab-icon.php';
+
+customtab_icon(__DIR__ . '/Unbox.page');   // a Custom Tabs tab of this page gets Unbox's icon
 
 unbox_settle_pending();   // a sandbox added while the page was left
 customs_ensure_watchers();   // Customs stays open; a watcher that died is restarted

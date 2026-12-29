@@ -23,6 +23,7 @@
 ### NEXT
 - feat: Customs per sandbox: Open and Close beside its state; Terminal, Remote Control and Customs in one row, Terminal and Remote Control inverted
 - feat: Settings › Customs window auto-open: Terminal and Remote Control also open the sandbox's Customs window while Customs is open
+- feat: Custom Tabs: a tab showing Unbox's page gets Unbox's icon in the azure and gray themes, if its icon field is empty
 
 ### 2026.12.17.52027-beta
 - feat: Claude is logged out: shown with Log in, which shows the sign-in link and takes the code on the Unbox page; a login that ends within 3 days is shown with Log in as well
