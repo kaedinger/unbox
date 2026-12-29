@@ -67,6 +67,6 @@ touch ~/.autostart
 cat <<'EOF'
 Done. Close this window: Unbox restarts the sandbox, and Claude then runs on its
 own with Remote Control, restarting whenever it stops. Open it from the Unbox page
-("Open Remote Control") or at claude.ai/code.
+("Remote Control") or at claude.ai/code.
 EOF
 bye

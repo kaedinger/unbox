@@ -21,8 +21,12 @@
 
 <CHANGES>
 ### NEXT
-- feat: Customs per sandbox: Open and Close beside its state; Terminal, Remote Control and Customs in one row, Terminal and Remote Control inverted
-- feat: Settings › Customs window auto-open: Terminal and Remote Control also open the sandbox's Customs window while Customs is open
+- feat: Unbox Customs replaces host access: Claude declares commands, files to write and files to fetch for the server with `customs`, and each one waits in the Customs window, which shows exactly what would run, until you approve or refuse it. Only approved ones run, as root, without a shell; the sandbox's firewall stays closed and Claude stays in bypass mode. Custom commands with checked parameters and their own editor, approval for good, batches, notifications, a log. Open or closed per sandbox, closed by default and after a reboot; the Customs window opens from the sandbox's row, and optionally along with Terminal and Remote Control
+- feat: SSH host access is switched off once in every sandbox where it was on; "Root still trusts this sandbox's SSH key" names the line to delete from root's authorized keys
+- feat: Claude is logged out, or its login ends within 3 days: shown with Log in, which takes the sign-in code on the Unbox page
+- feat: Restart to apply update: restarts Claude in the same conversation when its rules changed or Claude Code installed an update
+- feat: Backup per sandbox: include secrets, also back up the workspace, keep the last N; archives are named after the sandbox and follow a rename
+- feat: Terminal and Remote Control stand out in each sandbox's row
 - feat: Custom Tabs: a tab showing Unbox's page gets Unbox's icon in the azure and gray themes, if its icon field is empty
 
 ### 2026.12.17.52027-beta

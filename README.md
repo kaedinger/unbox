@@ -37,7 +37,8 @@ Each sandbox gets a folder in one share:
 
 Customs is the only way from a sandbox to the server. Claude *declares* what it wants done there: a command to run, a file to write, or a file or folder to fetch. You approve or refuse each declaration in the Customs window. What you approve runs as root on the server, and nothing else does. The firewall stays closed and the sandbox has no SSH key and no network path to the server. Claude stays in bypass mode and keeps working while it waits for your decision.
 
-- **Per sandbox, closed by default.** *Allow* opens Customs for one sandbox. *Deny* closes it and refuses everything waiting. A reboot closes it too.
+- **Per sandbox, closed by default.** *Open* opens Customs for one sandbox. *Close* closes it and refuses everything waiting. A reboot closes it too.
+- **The Customs window** opens with *Customs* in the sandbox's row. With *Settings → Customs window auto-open*, *Terminal* and *Remote Control* open it too, while Customs is open.
 - **You see what runs.** Commands run without a shell, with the server's own `PATH` and a fixed environment, so nothing in the sandbox can swap the program behind a name. Scripts are shown in full, whether given as code (`bash -c`, `php -r`) or as the program itself. Arguments that name a server file link to that file. Characters outside plain ASCII are marked.
 - **Files.** `customs put` shows a diff against the file on the server, or the whole file if it's new. Archives and packages show their listing, each member compared with the same path on the server, and `install/doinst.sh`. A `.plg` lists its download URLs. Exactly what you reviewed is written; if the server file changed in the meantime, nothing is written. `customs get` copies a file or folder into the sandbox and flags paths that may hold secrets.
 - **Fewer clicks for what you trust.** Custom commands are your own commands, with typed parameters that are checked before anything is shown, e.g. *the last N lines of a log in /var/log*. Each one either asks every time or runs without asking. You write custom commands in an extensive editor, with help on every key next to it. They're shared by all sandboxes, and a command can be limited to some of them. Claude sees them as soon as you save. A single command can also be approved for good: the same arguments, folder, program and file contents run without asking, and any difference asks again. Batches declare several things at once, but you still decide each one.
@@ -80,12 +81,12 @@ Host access isn't switched back on.
 - **Firewalled against the LAN** - set before anything else runs, then locked; LAN exceptions as `IPv4:port` or `IPv4/prefix:port`
 - **Image download** - in Unraid's Docker dialog, with progress, when adding a sandbox or from Settings
 - **Install Claude** - a terminal window for the first start: install, log in, accept the bypass warning
-- **Open Remote Control** - straight to the sandbox's current session
-- **Open terminal** - Claude's own terminal in a window, e.g. for `/resume`
+- **Remote Control** - straight to the sandbox's current session
+- **Terminal** - Claude's own terminal in a window, e.g. for `/resume`
 - **Conversation switch** - a list per sandbox: choose a conversation and Claude restarts in it, so Remote Control follows
 - **Update all** sandboxes to the newest image
 - **Claude warnings** - when Claude waits for an answer in its terminal, or Remote Control isn't connected (with **Restart RC**), or Claude is logged out or its login ends within 3 days (with **Log in**: sign-in link and code on the Unbox page)
-- **Unbox Customs** - Claude declares commands and files for the server; you approve or refuse each one, and only approved ones run. Custom commands, approval for good, batches, notifications
+- **Unbox Customs** - Claude declares commands and files for the server; you approve or refuse each one, and only approved ones run. Custom commands, approval for good, batches, notifications. The Customs window opens from the sandbox's row, optionally along with Terminal and Remote Control
 - **Restart to apply update** - when Claude's rules changed while it runs, or a Claude Code update is installed, it restarts in the same conversation
 - **Edit** - memory and CPUs change live; name, LAN exceptions and the conversation setting recreate the container with the same folders. A sandbox is renamed with its folder
 - **Continues after restarts** - optional: after Start/Stop, an image update or a reboot, Claude picks up the last conversation
@@ -96,6 +97,7 @@ Host access isn't switched back on.
 - **Renaming** a sandbox renames its archives too
 - **Uninstalling Unbox** leaves every sandbox, its data and the settings in place
 - **Stable and beta channel** - switch between them on the page
+- **Custom Tabs** - a tab of the Custom Tabs plugin that shows the Unbox page gets Unbox's icon in the azure and gray themes, if its icon field is empty
 
 ---
 
@@ -116,7 +118,7 @@ Then, under *Utilities → Unbox*:
 1. **Settings:** create a share for the sandboxes, or pick one
 2. **Add a sandbox:** name, memory, CPUs, LAN exceptions
 3. **Install Claude** in its row: a terminal opens; log in and accept the warning there, then close it
-4. **Open Remote Control**, or find the sandbox under its name at claude.ai/code
+4. **Remote Control**, or find the sandbox under its name at claude.ai/code
 
 ---
 
